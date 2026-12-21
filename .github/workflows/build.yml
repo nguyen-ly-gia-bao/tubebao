@@ -36,11 +36,11 @@ jobs:
         run: |
           [ -z "$TUBEHAUS_KEYSTORE" ] && unset TUBEHAUS_KEYSTORE
           ./gradlew --no-daemon :android:assembleRelease
-          mv android/build/outputs/apk/release/*.apk "TubeHaus-${GITHUB_REF_NAME//\//-}.apk"
+          mv android/build/outputs/apk/release/*.apk "TubeBao-${GITHUB_REF_NAME//\//-}.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: android
-          path: TubeHaus-*.apk
+          path: TubeBao-*.apk
 
   windows:
     # x64: the .msi (older apps update from it), a setup .exe and a portable .zip;
