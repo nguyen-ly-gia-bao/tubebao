@@ -312,3 +312,5 @@ jobs:
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "TubeHaus ${GITHUB_REF_NAME#*-v} · Android, Windows, macOS, Linux" \
               --prerelease --latest=false --notes "Android, Windows, macOS and Linux" $files SHA256SUMS-desktop.txt
           fi
+
+# TubeBao personal build
