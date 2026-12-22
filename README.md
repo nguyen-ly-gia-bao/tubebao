@@ -8,7 +8,7 @@ Giữ nguyên giao diện và tính năng của TubeHaus, chỉ đổi tên app 
 
 ## Tải app
 
-- **Android (điện thoại / TV / máy chiếu):** [Tải TubeBao APK](https://github.com/nguyen-ly-gia-bao/tubebao/actions/runs/50869458868/artifacts/17467704511) — file nén, giải nén ra `TubeBao-android-app.apk` rồi cài (cần đăng nhập GitHub).
+- **Android (điện thoại / TV / máy chiếu):** [Tải TubeBao APK](https://github.com/nguyen-ly-gia-bao/tubebao/releases/download/tubebao-1.0/TubeBao.apk) — bấm là tải thẳng file APK, cài luôn.
 - **Windows / Linux / Mac:** nằm trong [lượt build mới nhất](https://github.com/nguyen-ly-gia-bao/tubebao/actions/runs/50869458868), mục Artifacts.
 
 ## Đồng bộ với bản gốc
