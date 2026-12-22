@@ -48,23 +48,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** The TubeHaus mark (web/y/icon.svg): a teal house with an arched door and a play triangle in it */
+/** The TubeBao mark: a red-orange play screen with a white play triangle and a teal spark */
 @Composable
 fun HouseMark(modifier: Modifier = Modifier) {
-    val house = remember { PathParser().parsePathString("M72 244 256 82l184 162h-42v184H114V244z").toPath() }
-    val door = remember { PathParser().parsePathString("M204 428V312a52 52 0 0 1 104 0v116z").toPath() }
-    val play = remember { PathParser().parsePathString("m226 286 58 26-58 26z").toPath() }
+    val play = remember { PathParser().parsePathString("M210 176 346 256 210 336z").toPath() }
+    val spark = remember { PathParser().parsePathString("M398 92l14 34 34 14-34 14-14 34-14-34-34-14 34-14z").toPath() }
     Canvas(modifier) {
-        // the house spans x 72..440, y 82..428 of the 512 grid
-        val s = minOf(size.width / 368f, size.height / 346f)
+        val s = minOf(size.width, size.height) / 512f
         withTransform({
-            translate((size.width - 368f * s) / 2f, (size.height - 346f * s) / 2f)
+            translate((size.width - 512f * s) / 2f, (size.height - 512f * s) / 2f)
             scale(s, s, pivot = Offset.Zero)
-            translate(-72f, -82f)
         }) {
-            drawPath(house, Color(0xFF2DD4BF))
-            drawPath(door, Color(0xFF14283F))
+            drawRoundRect(Color(0xFF10131F), cornerRadius = androidx.compose.ui.geometry.CornerRadius(112f, 112f), size = androidx.compose.ui.geometry.Size(512f, 512f))
+            drawRoundRect(Color(0xFFFF4D2E), topLeft = Offset(96f, 140f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(56f, 56f), size = androidx.compose.ui.geometry.Size(320f, 232f))
             drawPath(play, Color.White)
+            drawPath(spark, Color(0xFF2DD4BF))
         }
     }
 }
@@ -81,7 +79,7 @@ private var introDone = false
 internal fun OpeningIntro(app: AppState) {
     // Settings → Display → Opening animation, off: the page at once (it is ready under the animation anyway)
     if (introDone || app.store.settings.value.noIntro) return
-    val word = "TubeHaus"
+    val word = "TubeBao"
     val mark = remember { Animatable(0f) }
     val slide = remember { Animatable(0f) }
     val letters = remember { List(word.length) { Animatable(0f) } }
@@ -151,12 +149,12 @@ fun Logo(modifier: Modifier = Modifier) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         // the computer: the house on its dark rounded square, as the app's icon in the taskbar and on the .exe
         val p = LocalPlatform.current
-        if (!p.touch && !p.tv) Box(Modifier.size(28.dp).clip(Round(6.5.dp)).background(Color(0xFF14283F)), contentAlignment = Alignment.Center) {
+        if (!p.touch && !p.tv) Box(Modifier.size(28.dp).clip(Round(6.5.dp)).background(Color(0xFF10131F)), contentAlignment = Alignment.Center) {
             HouseMark(Modifier.fillMaxSize().padding(4.dp))
         }
         else HouseMark(Modifier.size(width = 26.dp, height = 22.dp))
         Spacer(Modifier.width(6.dp))
-        Text("TubeHaus", fontWeight = FontWeight.ExtraBold, fontSize = 19.sp, letterSpacing = (-0.6).sp)
+        Text("TubeBao", fontWeight = FontWeight.ExtraBold, fontSize = 19.sp, letterSpacing = (-0.6).sp)
     }
 }
 
