@@ -1,5 +1,6 @@
 import { $, $$, el, esc, icon, api, lib, settings, toast, fmtTime, fmtViews, fmtCount, ago, epoch, exactTime, thumb, normVideo, metaOf, pickThumb, fmtSubs, safeHtml, linkify, parseT, copy, PUBLIC, siteName, incognito } from "./util.js";
-import { videoInfo, videoInfoFast, prefetch, player, state, card, norm, remember, known, fillProgress, infinite, avatar, subBtn, navigate, videoMenu, shareDialog, saveDialog, downloadDialog, keysDialog, setList, inList, queue, setPosCache, hasPos, ensurePos, posToken, applyPosFetched, getPos, isWatched, setWatched, onWatchedChange, pageCleanup, popup, closePopup, syncWatchedMenuItem, mi } from "./core.js";
+import { matchesLanguage } from "./recommendation-language.js";
+import { atrack, videoInfo, videoInfoFast, prefetch, player, state, card, videoVisible, norm, remember, known, fillProgress, infinite, avatar, subBtn, navigate, videoMenu, shareDialog, saveDialog, downloadDialog, keysDialog, setList, inList, queue, setPosCache, hasPos, ensurePos, posToken, applyPosFetched, getPos, isWatched, setWatched, onWatchedChange, pageCleanup, popup, closePopup, syncWatchedMenuItem, mi } from "./core.js";
 import { loadPlaylist, plFill, plTotal } from "./pages.js";
 import { capText } from "./player.js";
 import { $t, LANG, LOCALE, REGION } from "./i18n.js";
@@ -145,9 +146,34 @@ function nextItem() {
     if (i + 1 < q.length) return { v: normVideo(q[i + 1]), href: `/watch?v=${q[i + 1].id}&list=QUEUE&index=${i + 2}` };
   }
   if (settings.calm) return null;
-  const v = W.related.find((r) => !r.live && !W.watchedSession.has(r.id) && r.id !== W.id) || W.related[0];
+  let v = null;
+  for (const candidate of W.related) {
+    if (!videoVisible(candidate) || !matchesLanguage(candidate, settings)) continue;
+    if (!v) v = candidate;
+    if (!candidate.live && !W.watchedSession.has(candidate.id) && candidate.id !== W.id) {
+      v = candidate;
+      break;
+    }
+  }
   return v ? { v, href: `/watch?v=${v.id}` } : null;
 }
+function refreshRecommendationNext() {
+  var _a, _b;
+  if (!W.info || player.mode === "shorts" || W.pl || W.plWait) return;
+  const next = ((_a = nextItem()) == null ? void 0 : _a.v) || null;
+  if (((_b = player.next) == null ? void 0 : _b.id) === (next == null ? void 0 : next.id)) return;
+  setNext(next);
+}
+function setNext(next) {
+  player.updateEndCard(settings.autoplay ? next : null);
+  player.next = next;
+  player.setIcons();
+  player.mediaSession();
+  if (player.mode === "mini") syncMiniBtns();
+}
+addEventListener("settings", ({ detail }) => {
+  if (detail === "recLanguages" || detail === "hideUnknownLanguage") refreshRecommendationNext();
+});
 function prevItem() {
   if (W.pl && W.plIndex > 0 && !W.plWait) {
     const i = W.plIndex - 1;
@@ -180,7 +206,7 @@ player.on.ended = () => {
   const inList2 = !!W.pl || queue.get().length && queue.get().some((x) => x.id === W.id);
   if (inList2) return goWatch(n.href);
   if (!settings.autoplay) return;
-  player.showEnd(n.v, 8, () => goWatch(n.href));
+  player.showEnd(n.v, 8, player.on.next);
 };
 player.on.reload = async (id, t) => {
   if (!id) return;
@@ -237,14 +263,29 @@ player.on.vote = (list) => {
   if (W.v && player.mode !== "shorts") vote(W.v, list);
 };
 function goWatch(href) {
-  if (state.route === "watch") navigate(href, { replace: false });
-  else if (player.mode === "mini") {
-    navigate(href);
-  } else navigate(href);
+  if (state.route !== "watch" && playMini(href)) return;
+  navigate(href);
+}
+let miniSeq = 0;
+function playMini(href) {
+  const id = new URL(href, location.origin).searchParams.get("v");
+  if (player.mode !== "mini" || !W.id || !id || id === W.id) return false;
+  const n = ++miniSeq;
+  const m = mini(), v = known.get(id);
+  m.querySelector(".mp-t").textContent = (v == null ? void 0 : v.title) || "";
+  m.querySelector(".mp-a").textContent = (v == null ? void 0 : v.author) || "";
+  watch(el("<div></div>"), null, () => n === miniSeq && player.mode === "mini" && W.id === id, href).catch((e) => console.error(e));
+  return true;
+}
+function miniText() {
+  var _a, _b;
+  const m = mini();
+  m.querySelector(".mp-t").textContent = ((_a = W.info) == null ? void 0 : _a.title) || "";
+  m.querySelector(".mp-a").textContent = W.pl ? plLine(W.pl) : ((_b = W.info) == null ? void 0 : _b.author) || "";
+  syncMiniBtns();
 }
 const mini = () => $("#mini");
 function dockMini() {
-  var _a, _b;
   if (!player.info || !W.id || !settings.miniplayer) {
     stopPlayer();
     return;
@@ -254,11 +295,9 @@ function dockMini() {
   player.root.classList.add("mini");
   player.root.classList.remove("theater");
   m.querySelector(".mp-video").append(player.root);
-  m.querySelector(".mp-t").textContent = ((_a = W.info) == null ? void 0 : _a.title) || "";
-  m.querySelector(".mp-a").textContent = W.pl ? plLine(W.pl) : ((_b = W.info) == null ? void 0 : _b.author) || "";
+  miniText();
   m.classList.add("show");
   player.setIcons();
-  syncMiniBtns();
 }
 function syncMiniBtns() {
   const m = mini();
@@ -292,7 +331,9 @@ function initMini() {
   m.querySelector(".mp-exp").onclick = () => expandMini();
   m.querySelector(".mp-info").onclick = () => expandMini();
   m.querySelector(".mp-video").addEventListener("click", (e) => {
-    if (!e.target.closest(".ytp-bottom,.ytp-unmute")) expandMini();
+    if (e.target.closest(".ytp-bottom,.ytp-unmute,.ytp-skipbtn")) return;
+    e.stopPropagation();
+    expandMini();
   }, true);
 }
 function layoutWatch() {
@@ -310,17 +351,19 @@ function layoutWatch() {
 addEventListener("resize", () => {
   if (state.route === "watch") layoutWatch();
 });
-async function watch(page, m, alive) {
+async function watch(page, m, alive, inMini) {
   var _a, _b, _c, _d;
-  const sp = new URLSearchParams(location.search);
+  const sp = new URLSearchParams(typeof inMini === "string" ? new URL(inMini, location.origin).search : location.search);
   const id = sp.get("v");
   if (!id || !/^[\w-]{11}$/.test(id)) return navigate("/", { replace: true });
   const listId = sp.get("list");
   const index = Math.max(1, +sp.get("index") || 1) - 1;
   const seed = sp.has("index") ? "" : id;
   const tParam = sp.get("t") ? parseT(sp.get("t").replace(/s$/, "")) : null;
-  mini().classList.remove("show");
-  player.root.classList.remove("mini", "shorts");
+  if (!inMini) {
+    mini().classList.remove("show");
+    player.root.classList.remove("mini", "shorts");
+  }
   player.video.loop = false;
   page.innerHTML = `<div class="watch">
     <div class="w-full" hidden></div>
@@ -332,8 +375,10 @@ async function watch(page, m, alive) {
       </div>
       <div class="w-secondary"><div class="w-chat"></div><div class="w-panel"></div><div class="w-plpanel"></div><div class="w-related"></div></div>
     </div></div>`;
-  layoutWatch();
-  player.ambientTo($("#ambient", page));
+  if (!inMini) {
+    layoutWatch();
+    player.ambientTo($("#ambient", page));
+  }
   const same = W.id === id && ((_a = player.info) == null ? void 0 : _a.videoId) === id;
   let info, full = null;
   if (same) info = W.info;
@@ -365,7 +410,7 @@ async function watch(page, m, alive) {
       info = await Promise.race([full, videoInfoFast(id).then((f) => f && !f.error ? f : full, () => full)]);
     } catch (e) {
       if (!alive()) return;
-      W.id = null;
+      if (!inMini) W.id = null;
       player.stop();
       const up = /(?:begin|premieres?) in (\d+) (minute|hour|day)/i.exec(e.message || "");
       const soon = /begin in a few moments/i.test(e.message || "");
@@ -384,7 +429,7 @@ async function watch(page, m, alive) {
         if (pl && i < pl.videos.length) {
           const href = `/watch?v=${pl.videos[i].id}&list=${encodeURIComponent(pl.id)}&index=${i + 1}`;
           const timer = setTimeout(() => {
-            if (alive() && location.search.includes(`v=${id}`)) goWatch(href);
+            if (alive() && (inMini || location.search.includes(`v=${id}`))) goWatch(href);
           }, 4e3);
           player.showErr(`${msg} · ${$t("다음 영상으로 넘어가요")}`, $t("다음 영상"), () => {
             clearTimeout(timer);
@@ -397,7 +442,7 @@ async function watch(page, m, alive) {
         player.showErr(msg, $t("YouTube에서 보기"), () => window.open(`https://www.youtube.com/watch?v=${id}`, "_blank", "noopener"));
         return;
       }
-      player.showErr(msg, $t("다시 시도"), () => navigate(location.pathname + location.search, { replace: true }));
+      player.showErr(msg, $t("다시 시도"), () => inMini ? navigate(inMini) : navigate(location.pathname + location.search, { replace: true }));
       return;
     }
     if (!alive()) return;
@@ -413,7 +458,7 @@ async function watch(page, m, alive) {
   W.related = norm(info.recommendedVideos || []);
   W.lists = info.recommendedLists || [];
   W.relMore = info.relatedContinuation;
-  document.title = info.title + " - " + siteName();
+  if (!inMini) document.title = info.title + " - " + siteName();
   W.pl = null;
   W.plWait = false;
   W.plSeq++;
@@ -456,8 +501,8 @@ async function watch(page, m, alive) {
         const nx2 = player.next;
         if (waited && nx2) setTimeout(() => prefetch(nx2.id), 5e3);
         if (((_b2 = player.info) == null ? void 0 : _b2.videoId) === id) player.mediaSession();
-        if (alive() && !document.documentElement.classList.contains("tv")) renderPlaylistPanel(page);
-        else if (!alive() && player.mode === "mini") {
+        if (alive() && !inMini && !document.documentElement.classList.contains("tv")) renderPlaylistPanel(page);
+        else if ((inMini || !alive()) && player.mode === "mini") {
           mini().querySelector(".mp-a").textContent = plLine(pl);
           syncMiniBtns();
         }
@@ -493,29 +538,34 @@ async function watch(page, m, alive) {
   player.setIcons();
   if (!info.liveNow && !hasPos(id)) ensurePos(id);
   if (info.partial && full) full.then((f) => {
-    var _a2, _b2, _c2;
+    var _a2, _b2, _c2, _d2;
     if (W.id !== id || !f || f.error) return;
     W.info = f;
     W.related = norm(f.recommendedVideos || []);
     W.lists = f.recommendedLists || [];
     W.relMore = f.relatedContinuation;
-    if (!alive()) return;
+    if (inMini && player.mode === "mini") {
+      player.next = ((_a2 = nextItem()) == null ? void 0 : _a2.v) || null;
+      player.setIcons();
+      miniText();
+    }
+    if (!alive() || inMini) return;
     if (f.title && f.title !== info.title) {
       W.v.title = f.title;
       document.title = f.title + " - " + siteName();
-      if (((_a2 = player.info) == null ? void 0 : _a2.videoId) === id) {
+      if (((_b2 = player.info) == null ? void 0 : _b2.videoId) === id) {
         player.info.title = f.title;
         player.mediaSession();
       }
     }
     if (!W.v.authorThumb) W.v.authorThumb = pickThumb(f.authorThumbnails, 88);
-    player.next = ((_b2 = nextItem()) == null ? void 0 : _b2.v) || null;
+    player.next = ((_c2 = nextItem()) == null ? void 0 : _c2.v) || null;
     player.setIcons();
     if (document.documentElement.classList.contains("tv")) return;
     renderInfo(page, f);
     renderRelated(page);
     if (f.chatToken) {
-      if (!((_c2 = $(".w-chat", page)) == null ? void 0 : _c2.firstChild)) renderChat(page, f);
+      if (!((_d2 = $(".w-chat", page)) == null ? void 0 : _d2.firstChild)) renderChat(page, f);
       if (f.liveNow) renderComments(page, f);
     }
     const nx2 = nextItem();
@@ -527,6 +577,12 @@ async function watch(page, m, alive) {
   info = W.info || info;
   W.vote = libVote(id);
   player.setVote(W.vote);
+  if (inMini) {
+    miniText();
+    const nx2 = nextItem();
+    if (nx2) setTimeout(() => prefetch(nx2.v.id), 5e3);
+    return;
+  }
   if (document.documentElement.classList.contains("tv")) {
     const nx2 = nextItem();
     if (nx2) setTimeout(() => prefetch(nx2.v.id), 5e3);
@@ -716,40 +772,62 @@ function renderRelated(page) {
     box.innerHTML = "";
     return;
   }
-  const chips = [.../* @__PURE__ */ new Set([$t("전체"), W.info.author, $t("관련 콘텐츠")])];
-  box.innerHTML = `<div class="rel-auto"><b>${$t("다음 동영상")}</b><label class="autosw">${$t("자동재생")} <input type="checkbox" class="sw" ${settings.autoplay ? "checked" : ""}></label></div>` + relatedCards(W.related, W.lists);
+  const seen = /* @__PURE__ */ new Set();
+  const first = relatedCards(W.related, W.lists, seen);
+  W.related = first.candidates;
+  let visible = first.count;
+  box.innerHTML = `<div class="rel-auto"><b>${$t("다음 동영상")}</b><label class="autosw">${$t("자동재생")} <input type="checkbox" class="sw" ${settings.autoplay ? "checked" : ""}></label></div>` + first.html;
   box.querySelector(".autosw input").onchange = (e) => {
     settings.autoplay = e.target.checked;
     player.setIcons();
   };
   fillProgress(box);
   const seq = ++W.relSeq, id = W.id;
-  let tok = W.relMore;
+  let tok = W.relMore, sparse = 0;
   box.parentElement.querySelectorAll(":scope > .sentinel").forEach((s) => s.remove());
-  if (tok) infinite(box, async () => {
-    if (seq !== W.relSeq) return false;
+  if (!tok) return;
+  const current = () => seq === W.relSeq && id === W.id && box.isConnected;
+  const load = async () => {
+    if (!current()) return false;
     const r = await api(`/api/v1/videos/${id}/related?continuation=${encodeURIComponent(tok)}`, { ttl: 6e5 });
-    if (seq !== W.relSeq) return false;
-    const seen = new Set($$("[data-vid], [data-list]", box).map((x) => x.dataset.vid || x.dataset.list));
-    box.insertAdjacentHTML("beforeend", relatedCards(norm(r.recommendedVideos || []), r.recommendedLists || [], seen));
+    if (!current()) return false;
+    const batch = relatedCards(norm(r.recommendedVideos || []), r.recommendedLists || [], seen);
+    W.related.push(...batch.candidates);
+    box.insertAdjacentHTML("beforeend", batch.html);
     fillProgress(box);
-    tok = r.continuation;
+    if (batch.candidates.length) refreshRecommendationNext();
+    if (settings.recLanguages.length) sparse = batch.count ? 0 : sparse + 1;
+    visible += batch.count;
+    tok = r.continuation !== tok && sparse < 3 ? r.continuation : null;
     return !!tok;
-  });
+  };
+  if (settings.recLanguages.length && visible < 6) {
+    (async () => {
+      for (let i = 0; i < 3 && visible < 6; i++) if (!await load()) return;
+      if (current()) infinite(box, load);
+    })().catch(console.warn);
+  } else infinite(box, load);
 }
-function relatedCards(videos, lists, seen = /* @__PURE__ */ new Set()) {
-  let out = "", i = 0;
-  const one = (key, html) => {
-    if (seen.has(key)) return;
-    seen.add(key);
-    out += html;
+function relatedCards(videos, lists, seen) {
+  let html = "", i = 0, count = 0;
+  const candidates = [];
+  const addList = (p) => {
+    if (seen.has(p.playlistId)) return;
+    seen.add(p.playlistId);
+    html += listCard(p);
   };
   videos.forEach((v, n) => {
-    for (; i < lists.length && lists[i].index <= n; i++) one(lists[i].playlistId, listCard(lists[i]));
-    one(v.id, card(v, "compact"));
+    while (i < lists.length && lists[i].index <= n) addList(lists[i++]);
+    if (seen.has(v.id)) return;
+    seen.add(v.id);
+    candidates.push(v);
+    if (!matchesLanguage(v, settings)) return;
+    const item = card(v, "compact");
+    if (item) count++;
+    html += item;
   });
-  for (; i < lists.length; i++) one(lists[i].playlistId, listCard(lists[i]));
-  return out;
+  while (i < lists.length) addList(lists[i++]);
+  return { html, candidates, count };
 }
 function listCard(p) {
   const mix = p.kind === "mix";
@@ -763,9 +841,7 @@ function listCard(p) {
 addEventListener("queuechange", () => {
   var _a, _b, _c;
   if (!W.id || ((_a = player.info) == null ? void 0 : _a.videoId) !== W.id || player.mode === "shorts") return;
-  player.next = ((_b = nextItem()) == null ? void 0 : _b.v) || null;
-  player.setIcons();
-  if (player.mode === "mini") syncMiniBtns();
+  setNext(((_b = nextItem()) == null ? void 0 : _b.v) || null);
   if (((_c = W.pl) == null ? void 0 : _c.id) === "QUEUE" && $(".w-plpanel")) renderPlaylistPanel(document);
 });
 addEventListener("plmore", (e) => {
@@ -1146,9 +1222,8 @@ function commentHtml(c, reply = false) {
       ${((_c = c.replies) == null ? void 0 : _c.replyCount) ? `<button class="rep-btn" data-cont="${esc(c.replies.continuation)}">${$t("{0} 답글 {1}개", icon("expand"), c.replies.replyCount)}</button><div class="replies" hidden></div>` : ""}
     </div></div>`;
 }
-async function shorts(page, m, alive) {
+async function shorts(page, first, alive, automatic = false) {
   var _a, _b;
-  const first = m[1];
   if (player.mode === "mini" || player.info && state.route !== "watch") stopPlayer();
   page.innerHTML = `<div class="shorts-view"><div class="sv-scroll"></div>
     <div class="sv-nav"><button class="up">${icon("left")}</button><button class="down">${icon("right")}</button></div></div>`;
@@ -1159,6 +1234,8 @@ async function shorts(page, m, alive) {
   } catch (e) {
   }
   let i0 = ids.indexOf(first);
+  const openedId = i0 < 0 ? first : null;
+  let allowCh = sessionStorage.getItem("yt.shortsCh");
   if (i0 < 0) {
     ids = [first, ...ids.filter((x) => x !== first)];
     i0 = 0;
@@ -1220,8 +1297,26 @@ async function shorts(page, m, alive) {
     } }).catch(() => {
     });
   };
+  const blocked = (v, id) => (v == null ? void 0 : v.authorId) && id !== openedId && v.authorId !== allowCh && state.blockedCh[v.authorId];
+  const skipped = /* @__PURE__ */ new Set();
+  const fromFeed = automatic || sessionStorage.getItem("yt.shortsSource") === "recommended";
+  const recommended = new Set(fromFeed ? ids : []);
+  if (!automatic) recommended.delete(first);
+  const addRecommendation = (v) => {
+    if (slides.has(v.id)) return;
+    if (!matchesLanguage(v, settings, { pendingDetails: true })) {
+      skipped.add(v.id);
+      return;
+    }
+    recommended.add(v.id);
+    addSlide(v.id);
+  };
   const addSlide = (id) => {
-    if (slides.has(id)) return;
+    if (!alive() || skipped.has(id) || slides.has(id)) return;
+    if (blocked(known.get(id), id)) {
+      skipped.add(id);
+      return;
+    }
     const s = el(`<section class="short-slide" data-id="${esc(id)}"><div class="ss-media" style="background-image:url('${thumb(id)}')">
         <div class="ss-volume"><button class="ss-mute" title="${$t("음소거 (m)")}">${icon("vol")}</button><div class="ss-volbar"><input class="ss-volrange" type="range" min="0" max="1" step="0.01" aria-label="${$t("볼륨")}"></div></div>
         <button class="ss-audio" hidden aria-haspopup="menu" aria-label="${$t("오디오 트랙")}">${icon("audio")}<span></span></button>
@@ -1262,22 +1357,33 @@ async function shorts(page, m, alive) {
     io.observe(s);
   };
   let loadingMore = false, active = null;
+  let fallbackPage = 1;
   const moreShorts = async () => {
     if (loadingMore) return;
     loadingMore = true;
     try {
-      const r = await lib(`shorts/next?n=10&region=${REGION}&seq=1&seed=${[...slides.keys()][0] || ""}&skip=${[...slides.keys()].slice(-200).join(",")}`, { quiet: true });
-      r.items.forEach((v) => addSlide(v.id));
-      if (!r.items.length) throw 0;
+      const r = await lib(`shorts/next?n=${settings.recLanguages.length ? 30 : 10}&region=${REGION}&seq=1&seed=${[...slides.keys()][0] || ""}&skip=${[...slides.keys(), ...skipped].slice(-200).join(",")}`, { quiet: true });
+      const before = slides.size;
+      remember(r.items).forEach(addRecommendation);
+      if (slides.size === before) throw 0;
     } catch (e) {
       try {
-        const pg = 1 + Math.floor(slides.size / 15);
-        const r = norm(await api(`/api/v1/search?q=%23shorts&type=video&duration=short&region=${REGION}&sort=views&date=week&page=${pg}`, { ttl: 6e5 }));
-        r.forEach((v) => addSlide(v.id));
+        const before = slides.size;
+        for (let tries = 0; tries < 3 && alive() && slides.size === before; tries++) {
+          const r = norm(await api(`/api/v1/search?q=%23shorts&type=video&duration=short&region=${REGION}&sort=views&date=week&page=${fallbackPage}`, { ttl: 6e5 }));
+          if (!r.length) break;
+          fallbackPage++;
+          r.forEach(addRecommendation);
+        }
       } catch (e2) {
       }
     }
     loadingMore = false;
+    if (!alive()) return;
+    if (!slides.size) {
+      page.innerHTML = `<div class="empty"><p>${esc($t("Shorts 를 찾지 못했어요"))}</p></div>`;
+      return;
+    }
     if (active && W.id === active.dataset.id) prefetchNext(W.id);
   };
   const prefetchNext = (id) => {
@@ -1287,8 +1393,35 @@ async function shorts(page, m, alive) {
   const io = new IntersectionObserver((es) => {
     for (const e of es) if (e.isIntersecting && e.intersectionRatio > 0.6) activate(e.target);
   }, { root: sc, threshold: [0.6] });
+  function skipBlocked(s) {
+    var _a2;
+    const id = s.dataset.id;
+    skipped.add(id);
+    slides.delete(id);
+    io.unobserve(s);
+    if (s === active) {
+      active = null;
+      cur = null;
+      stopPlayer();
+    } else if (W.id === id) {
+      player.stop();
+      W.id = W.info = W.v = null;
+    } else if (((_a2 = player.info) == null ? void 0 : _a2.videoId) === id) {
+      player.video.pause();
+    }
+    s.remove();
+    if (slides.size < 4) moreShorts();
+  }
+  const onBlock = (authorId) => {
+    var _a2;
+    if (allowCh === authorId) allowCh = null;
+    for (const [id, slide] of slides) {
+      if (((_a2 = known.get(id)) == null ? void 0 : _a2.authorId) === authorId) skipBlocked(slide);
+    }
+  };
   async function activate(s) {
-    if (active === s) return;
+    if (!alive() || active === s || !slides.has(s.dataset.id)) return;
+    if (blocked(known.get(s.dataset.id), s.dataset.id)) return skipBlocked(s);
     report();
     if (active) {
       $(".ss-audio", active).hidden = true;
@@ -1297,7 +1430,6 @@ async function shorts(page, m, alive) {
     loaded = null;
     active = s;
     const id = s.dataset.id;
-    history.replaceState(history.state, "", `/shorts/${id}`);
     const media = s.querySelector(".ss-media");
     player.mode = "shorts";
     player.yielded = false;
@@ -1307,16 +1439,34 @@ async function shorts(page, m, alive) {
     player.video.loop = true;
     const all = [...slides.keys()];
     if (all.indexOf(id) > all.length - 4) moreShorts();
+    const filterLanguage = () => recommended.has(id) && settings.recLanguages.length;
     let info, full;
     try {
       full = videoInfo(id);
-      info = await Promise.race([full, videoInfoFast(id).then((f) => f && !f.error ? f : full, () => full)]);
+      const details = filterLanguage() ? full : Promise.race([full, videoInfoFast(id).then((f) => f && !f.error ? f : full, () => full)]);
+      [info] = await Promise.all([details, state.libReady]);
+      if (info.partial && (filterLanguage() || !info.authorId && Object.keys(state.blockedCh).length)) info = await full;
     } catch (e) {
-      player.showErr(e.message);
+      if (alive() && active === s) player.showErr(e.message);
       return;
     }
+    if (!alive() || active !== s) return;
+    const queued = known.get(id);
+    if (filterLanguage()) {
+      const original = (info.adaptiveFormats || []).filter((f) => /^audio/.test(f.type)).map(atrack).find((t) => t.orig && t.lang && !/^und(?:[-_]|$)/i.test(t.lang));
+      const video = {
+        ...queued,
+        ...info,
+        title: info.title || (queued == null ? void 0 : queued.title),
+        defaultAudioLanguage: (original == null ? void 0 : original.lang) || info.defaultAudioLanguage || (queued == null ? void 0 : queued.defaultAudioLanguage)
+      };
+      if (!matchesLanguage(video, settings)) return skipBlocked(s);
+    }
+    if (blocked(info, id) || blocked(queued, id)) return skipBlocked(s);
+    if (!info.authorId && (queued == null ? void 0 : queued.authorId)) info = { ...info, authorId: queued.authorId };
+    if (!info.authorId && id !== openedId && !allowCh && Object.keys(state.blockedCh).length) return skipBlocked(s);
+    history.replaceState(history.state, "", `/shorts/${id}`);
     prefetchNext(id);
-    if (active !== s) return;
     flushRecSig();
     W.id = id;
     W.info = info;
@@ -1332,6 +1482,7 @@ async function shorts(page, m, alive) {
     player.next = null;
     player.hasPrev = false;
     await player.load(info, { start: 0 });
+    if (!alive() || active !== s) return;
     if (!hasPos(id)) ensurePos(id);
     player.video.loop = true;
     loaded = id;
@@ -1353,6 +1504,10 @@ async function shorts(page, m, alive) {
     if (info.partial) full.then((f) => {
       var _a2;
       if (active !== s || W.id !== id || !f || f.error) return;
+      if (blocked(f, id)) return skipBlocked(s);
+      if (!f.authorId && info.authorId) f = { ...f, authorId: info.authorId };
+      if (f.authorId) W.v.authorId = f.authorId;
+      if (f.author) W.v.author = f.author;
       info = W.info = f;
       if ((cur == null ? void 0 : cur.id) === id) cur.info = f;
       if (!W.v.authorThumb) W.v.authorThumb = pickThumb(f.authorThumbnails, 88);
@@ -1378,7 +1533,8 @@ async function shorts(page, m, alive) {
       setList("dislikes", W.v, on, true);
     };
     s.querySelector(".shr").onclick = () => shareDialog(W.v);
-    s.querySelector(".more").onclick = (e) => videoMenu(e.currentTarget, W.v);
+    const menuVideo = W.v;
+    s.querySelector(".more").onclick = (e) => videoMenu(e.currentTarget, menuVideo, { onBlock });
     s.querySelector(".cmt").onclick = () => {
       const sheet = el(`<div class="sheet"><div class="sheet-in"><div class="sheet-h"><b>${$t("댓글")}</b><button>${icon("close")}</button></div><div class="sheet-body"></div></div></div>`);
       document.body.append(sheet);
@@ -1390,7 +1546,7 @@ async function shorts(page, m, alive) {
     };
   }
   ids.forEach(addSlide);
-  if (ids.length < 5) moreShorts();
+  if (slides.size < 5) moreShorts();
   const go = (d) => {
     const all = [...sc.children];
     const i = all.indexOf(active);
@@ -1431,6 +1587,7 @@ export {
   dockMini,
   expandMini,
   initMini,
+  playMini,
   shorts,
   stopPlayer,
   transcriptCues,

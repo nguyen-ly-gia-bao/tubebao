@@ -1,4 +1,4 @@
-import { $, $$, el, esc, icon, api, lib, settings, local, toast, incognito, fmtTime, fmtViews, ago, thumb, normVideo, pickThumb, localUrl, safeHtml, linkify, dropCache, PUBLIC, INSTANCE_PUBLIC, GUEST, localLibrary, IPHONE, IPAD, siteName, KEEP, kept, modeReady, SERVER_SETTINGS, SERVER_VERSION, releaseUrl } from "./util.js";
+import { $, $$, el, esc, icon, api, lib, settings, local, toast, incognito, fmtTime, fmtViews, ago, thumb, normVideo, pickThumb, localUrl, safeHtml, linkify, dropCache, PUBLIC, INSTANCE_PUBLIC, GUEST, localLibrary, IPHONE, IPAD, siteName, KEEP, kept, modeReady, SERVER_SETTINGS, SERVER_VERSION, STREAM_SERVERS, releaseUrl } from "./util.js";
 import { state, card, metaLine, chAvatar, channelCard, playlistCard, norm, remember, known, fillProgress, clearWatchedCache, infinite, avatar, subBtn, isSub, navigate, popup, mi, videoMenu, dialog, loadLib, setList, pageCleanup, renderGuideSubs, blockChannel, hideVideos, hideImported, hiddenSettled, confirmDialog, refresh } from "./core.js";
 import { SB_CATS } from "./player.js";
 import { SPEEDS } from "./speed.js";
@@ -6,6 +6,7 @@ import { $t, LANG, LANGS, LOCALE, REGION, fmtShort, langLabel } from "./i18n.js"
 import { bgFallback } from "./avatars.js";
 import { LOCAL_SORTS, viewLimit, refineSearch, searchSourceSort } from "./search-filters.js";
 import { musicFilter, homeMusicFilter, withTimeout, serverHomeUsable, recRestart } from "./homerec.js";
+import { matchesLanguage, recommendationPager } from "./recommendation-language.js";
 import { watchState } from "./watch.js";
 const grid = (cls = "") => `<div class="vgrid ${cls}"></div>`;
 const spinner = `<div class="loading"><div class="spinner"></div></div>`;
@@ -45,6 +46,16 @@ const CHIP_SEARCH = {
   learn: { q: $t("강의"), date: "month", sort: "relevance" },
   fashion: { q: $t("패션·뷰티"), date: "week", sort: "relevance" }
 };
+function topicFallback(chip) {
+  if (chip === "game") return async () => {
+    const items = await api(`/api/v1/trending?region=${REGION}&type=gaming`, { ttl: 6e5 });
+    return norm(items).filter((v) => matchesLanguage(v, settings));
+  };
+  return recommendationPager(async (page) => {
+    const query = new URLSearchParams({ ...CHIP_SEARCH[chip], type: "video", region: REGION, page });
+    return norm(await api(`/api/v1/search?${query}`, { ttl: 3e5 }));
+  }, settings, 12);
+}
 async function home(page, m, alive) {
   const chip = settings.calm ? "recent" : new URLSearchParams(location.search).get("chip") || "all";
   page.innerHTML = `<div class="chips">${CHIPS.map(([k, l]) => `<a class="chip ${k === chip ? "on" : ""}" href="/?chip=${k}" data-nav>${l}</a>`).join("")}</div>
@@ -55,24 +66,20 @@ async function home(page, m, alive) {
   const later = [];
   let pool = [];
   let more = null;
-  if (CHIP_TOPIC[chip] && await topicShelves(box, CHIP_TOPIC[chip], alive)) return;
+  if (CHIP_TOPIC[chip] && await topicShelves(box, CHIP_TOPIC[chip], alive, chip)) return;
   if (chip === "all") {
-    pool = await homeMix();
+    pool = (await homeMix()).filter((v) => matchesLanguage(v, settings));
   } else if (chip === "recent") {
     const f = await lib("feed", { ttl: 6e4 });
     pool = feedNorm(f.items.filter((x) => !x.short));
   } else if (chip === "watched") {
     const h = await lib("hist?n=200", { ttl: 3e4 });
     pool = remember(h.items.map(normVideo));
-  } else if (chip === "game") {
-    pool = norm(await api(`/api/v1/trending?region=${REGION}&type=gaming`, { ttl: 6e5 }));
   } else {
-    const p = CHIP_SEARCH[chip];
-    let pg = 1;
-    const q = (n) => `/api/v1/search?${new URLSearchParams({ q: p.q, type: "video", region: REGION, page: n, sort: p.sort, ...p.date ? { date: p.date } : {}, ...p.features ? { features: p.features } : {} })}`;
-    pool = norm(await api(q(1), { ttl: 3e5 }));
-    more = async () => {
-      const r = norm(await api(q(++pg), { ttl: 3e5 }));
+    const next = topicFallback(chip);
+    pool = await next();
+    if (chip !== "game") more = async () => {
+      const r = await next();
       append(box, r, "grid", "");
       return r.length > 0;
     };
@@ -80,7 +87,11 @@ async function home(page, m, alive) {
   if (!alive()) return;
   box.innerHTML = "";
   if (!pool.length) {
-    box.outerHTML = chip === "recent" || chip === "all" ? empty("subs", $t("구독한 채널이 없어서 보여줄 영상이 아직 없어요. 검색해서 마음에 드는 채널을 구독해 보세요."), `<a class="pill" href="/feed/channels" data-nav>${$t("구독 가져오기")}</a>`) : empty("info", $t("영상이 없어요"));
+    if (chip === "all" && settings.recLanguages.length && !settings.hideShorts && settings.homeShorts !== false) {
+      await shortsShelf($(".shorts-shelf", page), alive);
+      if (!alive() || !$(".shorts-shelf", page).hidden) return;
+    }
+    box.outerHTML = chip === "recent" || chip === "all" && !settings.recLanguages.length ? empty("subs", $t("구독한 채널이 없어서 보여줄 영상이 아직 없어요. 검색해서 마음에 드는 채널을 구독해 보세요."), `<a class="pill" href="/feed/channels" data-nav>${$t("구독 가져오기")}</a>`) : empty("info", $t("영상이 없어요"));
     return;
   }
   if (chip === "all" && !settings.calm && document.documentElement.dataset.look === "2" && !document.documentElement.classList.contains("tv")) {
@@ -97,14 +108,14 @@ async function home(page, m, alive) {
   };
   step();
   infinite(box, async () => i < pool.length ? step() : more ? more() : false);
-  if (chip === "all" && !settings.calm && !settings.hideShorts && settings.homeShorts !== false) later.push(shortsShelf($(".shorts-shelf", page)));
+  if (chip === "all" && !settings.calm && !settings.hideShorts && settings.homeShorts !== false) later.push(shortsShelf($(".shorts-shelf", page), alive));
   return { settled: Promise.allSettled(later) };
 }
 function refreshHome() {
   for (const k of ["/yt/feed", "/yt/hist", "/yt/topic", "/yt/home", "/trending", "/api/v1/search?"]) dropCache(k);
   return refresh();
 }
-async function topicShelves(box, key, alive) {
+async function topicShelves(box, key, alive, chip = "") {
   let d;
   try {
     d = await lib(`topic?key=${key}&region=${REGION}&hl=${LANG}`, { ttl: 9e5, quiet: true });
@@ -112,14 +123,26 @@ async function topicShelves(box, key, alive) {
     return false;
   }
   if (!alive()) return true;
+  let hidden = 0;
   const shelves = (d.shelves || []).map((s) => {
     const items = s.items || [];
-    const vids = norm(items.filter((x) => x.type === "video"));
+    const raw = norm(items.filter((x) => x.type === "video"));
+    const vids = chip ? raw.filter((v) => matchesLanguage(v, settings)) : raw;
+    hidden += raw.length - vids.length;
     const byId = new Map(vids.map((v) => [v.id, v]));
     return { title: s.title, list: items.map((x) => x.type === "playlist" ? { pl: x } : byId.get(x.videoId)).filter(Boolean) };
   }).filter((s) => s.list.length);
   if (!shelves.length) return false;
   const SHOW = 8;
+  if (hidden) {
+    const ids = new Set(shelves.flatMap((s) => s.list.map((x) => x.id)).filter(Boolean));
+    if (ids.size < SHOW && hidden >= ids.size) {
+      const extra = await topicFallback(chip)().catch(() => []);
+      if (!alive()) return true;
+      const list = extra.filter((v) => !ids.has(v.id));
+      if (list.length) shelves.push({ title: "", list });
+    }
+  }
   const cardOf = (x) => x.pl ? playlistCard(x.pl) : card(x, x.short ? "short" : "grid");
   const wrap = el(`<div class="topic"></div>`);
   wrap.innerHTML = shelves.map((s, i) => {
@@ -154,7 +177,7 @@ async function homeMix() {
   const S = settings, wantRel = S.homeRelated !== false, wantTrend = S.homeTrending !== false;
   if (!PUBLIC && ((_a = state.lib.rec) == null ? void 0 : _a.learn) && ((_b = state.lib.rec) == null ? void 0 : _b.home)) {
     const r = await withTimeout(lib(
-      `home?n=120&region=${REGION}&hl=${LANG}&rel=${wantRel ? 1 : 0}&trend=${wantTrend ? 1 : 0}`,
+      `home?n=${S.recLanguages.length ? 200 : 120}&region=${REGION}&hl=${LANG}&rel=${wantRel ? 1 : 0}&trend=${wantTrend ? 1 : 0}`,
       { quiet: true, ttl: 12e4 }
     ), 2500);
     if (serverHomeUsable(r)) {
@@ -214,25 +237,41 @@ async function homeMix() {
   }
   return out;
 }
-async function shortsShelf(box) {
+function shortsQueue(ids, source, channel2 = "") {
+  sessionStorage.setItem("yt.shortsCh", channel2);
+  sessionStorage.setItem("yt.shortsCtx", JSON.stringify(ids));
+  sessionStorage.setItem("yt.shortsSource", source);
+}
+async function popularShorts(options) {
+  const next = recommendationPager(async (page) => norm(await api(`/api/v1/search?q=%23shorts&type=video&duration=short&region=${REGION}&sort=views&date=week&page=${page}`, { ttl: 6e5 })), settings, 6, options);
+  return (await next()).map((v) => ({ ...v, short: true }));
+}
+async function shortsShelf(box, alive) {
   try {
     const f = await lib("feed", { ttl: 12e4 });
+    if (!alive()) return;
     let list = [];
     try {
-      list = norm((await lib(`shorts/next?n=12&region=${REGION}`, { quiet: true })).items).map((v) => ({ ...v, short: true }));
+      const r = await lib(`shorts/next?n=${settings.recLanguages.length ? 30 : 12}&region=${REGION}`, { quiet: true });
+      list = norm(r.items).filter((v) => matchesLanguage(v, settings)).slice(0, 12).map((v) => ({ ...v, short: true }));
     } catch (e) {
     }
-    if (list.length < 6) list = [...new Map(list.concat(feedNorm(f.items.filter((x) => x.short))).map((v) => [v.id, v])).values()].slice(0, 12);
+    if (!alive()) return;
     if (list.length < 6) {
-      const s = norm(await api(`/api/v1/search?q=%23shorts&type=video&duration=short&region=${REGION}&sort=views&date=week`, { ttl: 6e5 }));
-      list = list.concat(s.map((v) => ({ ...v, short: true }))).slice(0, 12);
+      const subs = feedNorm(f.items.filter((x) => x.short && matchesLanguage(x, settings)));
+      list = [...new Map(list.concat(subs).map((v) => [v.id, v])).values()].slice(0, 12);
+    }
+    if (list.length < 6) {
+      const s = await popularShorts().catch(() => []);
+      if (!alive()) return;
+      list = [...new Map(list.concat(s).map((v) => [v.id, v])).values()].slice(0, 12);
       remember(list);
     }
     if (!list.length) return;
     box.hidden = false;
     box.innerHTML = `<div class="shelf-h">${icon("shorts", "red")}<b>Shorts</b></div><div class="shorts-row">${list.map((v) => card(v, "short")).join("")}</div>`;
     fillProgress(box);
-    sessionStorage.setItem("yt.shortsCtx", JSON.stringify(list.map((v) => v.id)));
+    shortsQueue(list.map((v) => v.id), "recommended");
   } catch (e) {
   }
 }
@@ -515,11 +554,14 @@ async function channel(page, m, alive) {
   let cont = "";
   const load = async () => {
     const r = await api(`/api/v1/channels/${ucid}/${tab}?sort_by=${sort}${cont ? "&continuation=" + encodeURIComponent(cont) : ""}`, { ttl: 3e5 });
+    if (!alive()) return false;
     let list = norm(r.videos || []);
     if (tab === "shorts") list = list.map((v) => ({ ...v, short: true }));
     remember(list);
     append(g, list, tab === "shorts" ? "short" : "grid");
-    if (tab === "shorts") sessionStorage.setItem("yt.shortsCtx", JSON.stringify($$("[data-vid]", g).map((x) => x.dataset.vid)));
+    if (tab === "shorts") {
+      shortsQueue($$("[data-vid]", g).map((x) => x.dataset.vid), "channel", ucid);
+    }
     cont = r.continuation;
     return !!cont && list.length > 0;
   };
@@ -537,9 +579,18 @@ async function loadPlaylist(id, seed) {
     const { queue } = await import("./core.js");
     return { id, mine: true, title: $t("현재 재생목록"), author: $t("나"), videos: remember(queue.get().map(normVideo)) };
   }
-  if (/^HP/.test(id)) {
+  if (/^(HP|SH)/.test(id)) {
     const p = await lib("pl?id=" + encodeURIComponent(id), { ttl: 5e3 });
-    return { id, mine: true, title: p.title, author: $t("나"), updated: p.updated, videos: remember(p.items.map(normVideo)) };
+    return {
+      id,
+      mine: true,
+      title: p.title,
+      author: p.owner && p.owner !== p.me ? p.owner : $t("나"),
+      updated: p.updated,
+      videos: remember(p.items.map(normVideo)),
+      share: p.owner ? { owner: p.owner, me: p.me, members: p.members || [], invited: p.invited || [] } : null,
+      by: Object.fromEntries(p.items.filter((x) => x.by).map((x) => [x.id, x.by]))
+    };
   }
   if (/^CH:/.test(id)) return channelList(id);
   if (/^RD/.test(id)) {
@@ -619,7 +670,7 @@ async function channelList(id) {
   return p;
 }
 async function playlist(page, m, alive, restoring) {
-  var _a, _b, _c, _d;
+  var _a, _b, _c, _d, _e, _f, _g, _h;
   const id = new URLSearchParams(location.search).get("list");
   if (!id) return navigate("/feed/playlists", { replace: true });
   page.innerHTML = spinner;
@@ -631,17 +682,22 @@ async function playlist(page, m, alive, restoring) {
   const first = p.videos[0];
   const ctxParam = (v, i) => `&list=${encodeURIComponent(id)}&index=${i + 1}`;
   const heroLine = () => $t("동영상 {0}개{1}{2}", plTotal(p), p.views ? " • " + fmtViews(p.views) : "", p.updated ? " • " + $t("{0} 업데이트", ago(p.updated)) : "");
-  const row = (v, i) => `<div class="plrow" data-vid="${esc(v.id)}"><span class="idx">${i + 1}</span>${card(v, "row", ctxParam(v, i)).replace('class="card row"', 'class="card row slim"')}</div>`;
+  const row = (v, i) => {
+    var _a2;
+    return `<div class="plrow" data-vid="${esc(v.id)}"><span class="idx">${i + 1}</span>${card(v, "row", ctxParam(v, i)).replace('class="card row"', 'class="card row slim"')}${((_a2 = p.share) == null ? void 0 : _a2.members.length) && p.by[v.id] ? `<small class="pl-who" dir="auto" title="${esc($t("{0} 님이 추가함", p.by[v.id]))}">${esc(p.by[v.id])}</small>` : ""}</div>`;
+  };
   page.innerHTML = `<div class="plpage" ${p.mine ? `data-pl="${esc(id === "WL" ? "wl" : id === "LL" ? "likes" : id)}" data-ctx="pl"` : ""}>
     <aside class="pl-hero" style="--cover:url('${first ? thumb(first.id) : ""}')"><div class="pl-hero-in">
       ${first ? `<a href="/watch?v=${first.id}${ctxParam(first, 0)}" data-nav class="pl-cover"><img src="${thumb(first.id)}" alt=""><span>${$t("{0} 모두 재생", icon("play"))}</span></a>` : ""}
       <h1 dir="auto">${esc(p.title)}</h1>
       <div class="pl-by">${p.authorId ? `<a href="/channel/${esc(p.authorId)}" data-nav dir="auto">${esc(p.author)}</a>` : esc(p.author || "")}</div>
       <div class="s">${heroLine()}</div>
+      ${((_b = p.share) == null ? void 0 : _b.members.length) ? `<div class="s" dir="auto">${esc($t("함께 쓰는 사람: {0}", [p.share.owner, ...p.share.members].join(", ")))}</div>` : ""}
       ${p.desc ? `<div class="pl-desc">${esc(p.desc)}</div>` : ""}
       <div class="pl-btns">
         ${first ? `<a class="pill white" href="/watch?v=${first.id}${ctxParam(first, 0)}" data-nav>${$t("{0} 모두 재생", icon("play"))}</a><button class="pill ghost shuf">${$t("{0} 셔플", icon("shuffle"))}</button>` : ""}
         ${p.mine && /^HP/.test(id) ? `<button class="pill ghost ren">${icon("notes")}</button><button class="pill ghost del">${icon("trash")}</button>` : ""}
+        ${p.share ? p.share.owner === p.share.me ? `<button class="pill ghost people">${icon("account")}${$t("함께 쓰기")}</button>` : `<button class="pill ghost leave">${$t("나가기")}</button>` : ""}
       </div></div></aside>
     <div class="pl-list"><div class="pl-rows">${p.videos.map(row).join("") || empty("playlists", $t("재생목록에 동영상이 없어요"))}</div></div></div>`;
   fillProgress(page);
@@ -667,7 +723,7 @@ async function playlist(page, m, alive, restoring) {
       return !!p.next;
     });
   }
-  (_b = $(".shuf", page)) == null ? void 0 : _b.addEventListener("click", async (e) => {
+  (_c = $(".shuf", page)) == null ? void 0 : _c.addEventListener("click", async (e) => {
     const b = e.currentTarget;
     b.disabled = true;
     await p.ready;
@@ -677,20 +733,79 @@ async function playlist(page, m, alive, restoring) {
     sessionStorage.setItem("yt.shuffle", id);
     navigate(`/watch?v=${p.videos[i].id}${ctxParam(p.videos[i], i)}`);
   });
-  (_c = $(".del", page)) == null ? void 0 : _c.addEventListener("click", async () => {
+  (_d = $(".people", page)) == null ? void 0 : _d.addEventListener("click", () => peopleDialog(id, p, () => alive() && navigate(location.pathname + location.search, { replace: true })));
+  (_e = $(".leave", page)) == null ? void 0 : _e.addEventListener("click", async () => {
+    if (!await confirmDialog($t('"{0}" 재생목록에서 나갈까요?', p.title), $t("나가기"))) return;
+    try {
+      await lib("pl/join", { method: "POST", body: { id, on: false } });
+    } catch (e) {
+      return toast(e.message);
+    }
+    delete state.lib.playlists[id];
+    navigate("/feed/playlists", { replace: true });
+  });
+  if ((_f = p.share) == null ? void 0 : _f.members.length) {
+    const t = setInterval(async () => {
+      if (!alive()) return clearInterval(t);
+      if (document.hidden || $("#modal.show")) return;
+      const now = await lib("pl?id=" + encodeURIComponent(id), { quiet: true }).catch(() => null);
+      if (!now || !alive() || now.updated === p.updated) return;
+      clearInterval(t);
+      dropCache("/yt/pl?");
+      refresh();
+    }, 15e3);
+    pageCleanup.push(() => clearInterval(t));
+  }
+  (_g = $(".del", page)) == null ? void 0 : _g.addEventListener("click", async () => {
     if (!await confirmDialog($t('"{0}" 재생목록을 삭제할까요?', p.title), $t("삭제"))) return;
     await lib("pl/del", { method: "POST", body: { id } });
     delete state.lib.playlists[id];
     toast($t("재생목록을 삭제했어요"));
     navigate("/feed/playlists", { replace: true });
   });
-  (_d = $(".ren", page)) == null ? void 0 : _d.addEventListener("click", async () => {
+  (_h = $(".ren", page)) == null ? void 0 : _h.addEventListener("click", async () => {
     const t = prompt($t("새 이름"), p.title);
     if (!t || !t.trim()) return;
     const r = await lib("pl/rename", { method: "POST", body: { id, title: t.trim() } });
     state.lib.playlists[id] = r.playlist;
     $(".pl-hero h1", page).textContent = t.trim();
   });
+}
+function peopleDialog(id, p, done) {
+  let changed = false;
+  const { box } = dialog(
+    `<div class="dh"><b>${$t("함께 쓰기")}</b><button data-close>${icon("close")}</button></div>
+    <p class="sub">${$t("이 서버의 다른 계정을 초대하면 함께 동영상을 넣고 뺄 수 있어요")}</p><div class="pl-people"></div>
+    <div class="newform"><input maxlength="24" autocapitalize="none" spellcheck="false" placeholder="${$t("사용자 이름")}"><button class="pill blue inv">${$t("초대하기")}</button></div>`,
+    { cls: "narrow", onClose: () => changed && done() }
+  );
+  const list = box.querySelector(".pl-people"), inp = box.querySelector("input");
+  const draw = (s) => {
+    list.innerHTML = [...s.members.map((u) => [u, ""]), ...s.invited.map((u) => [u, $t("초대를 보냈어요")])].map(([u, note]) => `<div class="pl-person"><span dir="auto">${esc(u)}</span><small>${note}</small><button class="pill ghost" data-u="${esc(u)}">${$t("빼기")}</button></div>`).join("");
+  };
+  const send = async (what, user) => {
+    try {
+      draw(await lib(what, { method: "POST", body: { id, user } }));
+      changed = true;
+      dropCache("/yt/pl?");
+      return true;
+    } catch (e) {
+      toast(e.message);
+    }
+  };
+  draw(p.share);
+  list.onclick = (e) => {
+    const b = e.target.closest("[data-u]");
+    if (b) send("pl/uninvite", b.dataset.u);
+  };
+  const add = async () => {
+    const u = inp.value.trim();
+    if (u && await send("pl/invite", u)) inp.value = "";
+  };
+  box.querySelector(".inv").onclick = add;
+  inp.onkeydown = (e) => {
+    if (e.key === "Enter") add();
+  };
 }
 async function subscriptions(page, m, alive) {
   var _a;
@@ -724,7 +839,7 @@ async function subscriptions(page, m, alive) {
     sh.hidden = false;
     sh.innerHTML = `<div class="shelf-h">${icon("shorts", "red")}<b>Shorts</b></div><div class="shorts-row">${shorts.map((v) => card(v, "short")).join("")}</div>`;
     fillProgress(sh);
-    sessionStorage.setItem("yt.shortsCtx", JSON.stringify(shorts.map((v) => v.id)));
+    shortsQueue(shorts.map((v) => v.id), "subscriptions");
   }
   let i = 0;
   const step = () => {
@@ -990,7 +1105,7 @@ async function you(page, m, alive) {
     var _a;
     return playlistCard({ id, title: t, count: items.length, first: (_a = items[0]) == null ? void 0 : _a.id, author: $t("비공개") });
   }).join("")}
-      ${pls.map(([id, p]) => playlistCard({ id, title: p.title, count: p.count, first: p.first, author: $t("비공개") })).join("")}</div></section>
+      ${pls.map(([id, p]) => playlistCard({ id, title: p.title, count: p.count, first: p.first, author: plWho(p) })).join("")}</div></section>
     ${shelf($t("나중에 볼 동영상"), "/playlist?list=WL", remember(L.wl.map(normVideo)).slice(0, 12))}
     ${shelf($t("좋아요 표시한 동영상"), "/playlist?list=LL", remember(L.likes.map(normVideo)).slice(0, 12))}
     ${keptList.length ? shelf($t("서버에 보관한 동영상"), "/feed/saved", remember(keptList).slice(0, 12)) : ""}
@@ -1021,14 +1136,29 @@ async function saved(page, m, alive) {
   });
   fillProgress(page);
 }
+const plWho = (p) => {
+  var _a;
+  return ((_a = p.shared) == null ? void 0 : _a.people) ? $t("{0} 님의 공유 재생목록", p.shared.owner) : $t("비공개");
+};
 async function playlists(page) {
   await state.libReady;
   const L = state.lib;
   const pls = Object.entries(L.playlists).sort((a, b) => (b[1].updated || 0) - (a[1].updated || 0));
-  page.innerHTML = `<div class="feedhead"><h2>${$t("재생목록")}</h2><button class="pill ghost newpl">${$t("{0} 새 재생목록", icon("add"))}</button></div><div class="vgrid">${[["WL", $t("나중에 볼 동영상"), L.wl], ["LL", $t("좋아요 표시한 동영상"), L.likes]].map(([id, t, items]) => {
+  const inv = L.playlistInvites || [];
+  page.innerHTML = `<div class="feedhead"><h2>${$t("재생목록")}</h2><button class="pill ghost newpl">${$t("{0} 새 재생목록", icon("add"))}</button></div>${inv.map((x) => `<div class="pl-person pl-inv" data-id="${esc(x.id)}"><span dir="auto">${esc($t('{0} 님이 "{1}" 재생목록에 초대했어요', x.owner, x.title))}</span><button class="pill blue" data-on="1">${$t("수락")}</button><button class="pill ghost" data-on="">${$t("거절")}</button></div>`).join("")}<div class="vgrid">${[["WL", $t("나중에 볼 동영상"), L.wl], ["LL", $t("좋아요 표시한 동영상"), L.likes]].map(([id, t, items]) => {
     var _a;
     return playlistCard({ id, title: t, count: items.length, first: (_a = items[0]) == null ? void 0 : _a.id, author: $t("비공개") });
-  }).join("") + pls.map(([id, p]) => playlistCard({ id, title: p.title, count: p.count, first: p.first, author: $t("비공개") })).join("")}</div>`;
+  }).join("") + pls.map(([id, p]) => playlistCard({ id, title: p.title, count: p.count, first: p.first, author: plWho(p) })).join("")}</div>`;
+  page.querySelectorAll(".pl-inv button").forEach((b) => b.onclick = async () => {
+    const id = b.closest(".pl-inv").dataset.id;
+    try {
+      await lib("pl/join", { method: "POST", body: { id, on: !!b.dataset.on } });
+      await loadLib();
+    } catch (e) {
+      return toast(e.message);
+    }
+    navigate(b.dataset.on ? `/playlist?list=${encodeURIComponent(id)}` : "/feed/playlists", { replace: !b.dataset.on });
+  });
   $(".newpl", page).onclick = async () => {
     const t = prompt($t("새 재생목록 이름"));
     if (!t || !t.trim()) return;
@@ -1133,6 +1263,7 @@ function settingsPage(page) {
       ${tog("hideLogo", $t("로고 숨기기"))}
       ${row($t("TV 모드"), seg("tv", [["auto", $t("자동")], ["on", $t("켜기")], ["off", $t("끄기")]]), $t("리모컨 방향키로 이동 · 큰 글씨 · 바꾸면 새로고침"), "wide")}`],
     ["home", "home", $t("홈 화면"), `
+      ${row(esc($t("추천 영상 언어")), '<button class="pill ghost rec-languages" aria-haspopup="dialog"></button>', esc($t("홈, 관련 영상, 쇼츠에 적용돼요. 제목과 설명으로 언어를 추정해요.")), "rec-prefs")}
       ${tog("homeShorts", $t("쇼츠 줄"), $t("홈 위쪽의 쇼츠 줄 · 쇼츠 탭은 그대로예요"))}
       ${tog("homeContinue", $t("이어서 보기"), $t("인사말 아래 보다 만 영상 (TubeHaus 1.5 디자인)"))}
       ${tog("homeRelated", $t("본 영상과 비슷한 영상"))}
@@ -1146,11 +1277,14 @@ function settingsPage(page) {
       ${tog("rememberSpeed", $t("재생 속도 기억"), $t("보는 중에 고른 재생 속도가 기본 재생 속도가 돼요"))}
       ${row($t("프레임 속도"), sel("fpsPref", [["", $t("60프레임 먼저, 그 안에서 최고 해상도 (기본)")], ["res", $t("해상도 먼저, 같은 해상도면 60프레임")]]), $t("1440p 30프레임과 1080p 60프레임처럼 둘 다 될 때 고르는 기준이에요"))}
       ${row($t("선호 화질"), sel("quality", [["auto", $t("최고 화질 (기본)")], ["4320", "8K (4320p)"], ["2160", "4K (2160p)"], ["1440", "1440p"], ["1080", "1080p"], ["720", "720p"], ["480", "480p"], ["360", "360p"], ["240", "240p"], ["144", "144p"]]), $t("화질을 알아서 낮추지 않고 이 화질로 고정해요 (영상에 없으면 그 아래 최고)"))}
+      ${tog("fitScreen", $t("화면에 맞는 화질까지만"), $t("이 화면이 보여 줄 수 있는 것보다 높은 화질은 받지 않아요 (다음 영상부터)"))}
+      <div class="sx-row sx-stream" hidden></div>
       ${tog("dataSaver", $t("데이터 절약"), $t("480p 이하, 미리 받는 양을 줄여요"))}
       ${row($t("미리 받아 둘 시간"), `<span class="sx-range"><input type="range" min="0" max="${BUF_STOPS.length - 1}" step="1" data-buf value="${Math.max(0, BUF_STOPS.indexOf(+S.buffer || 0))}" aria-label="${$t("미리 받아 둘 시간")}"><output>${bufLabel(+S.buffer || 0)}</output></span>`, $t("끌어서 정해요. 길게 받아 두면 인터넷이 잠깐 끊겨도 멈추지 않아요. 화질이 높으면 브라우저 메모리가 허락하는 만큼만 받아요 (다음 영상부터)"))}
       ${IPHONE || IPAD ? tog("nativeIphone", $t("기기 기본 플레이어"), $t("iPhone·iPad 자체 플레이어로 재생해요. 다른 앱 위 PIP 와 AirPlay 가 되고, 화질은 선호 화질 하나로 정해져요 (다음 영상부터 적용)")) : ""}
       ${tog("resume", $t("이어서 보기"), $t("보던 곳부터 재생 (모든 기기 공유)"))}
       ${tog("miniplayer", $t("미니 플레이어"), $t("다른 페이지로 가도 작은 화면으로 계속 재생"))}
+      ${tog("miniStay", $t("미니 플레이어에서 계속 보기"), $t("미니 플레이어가 떠 있을 때 누른 동영상도 그 안에서 재생해요"))}
       ${tog("heatmap", $t("가장 많이 다시 본 장면"), $t("재생바 위에 사람들이 많이 다시 본 구간을 물결 모양으로 보여줘요"))}`],
     ["sound", "eq", $t("소리"), `
       ${tog("soundNorm", $t("음량 맞추기"), $t("유튜브가 알려 주는 영상마다의 음량으로, 큰 영상·곡은 줄여서 비슷한 크기로 들려요"))}
@@ -1197,11 +1331,14 @@ function settingsPage(page) {
     var _a;
     const t = $(".sx-server", page);
     if (t) t.hidden = !SERVER_SETTINGS;
+    const srv = $(".sx-stream", page);
+    if (srv && STREAM_SERVERS.length > 1) srv.outerHTML = row($t("영상 서버"), sel("streamServer", [["", $t("자동 (가까운 곳)")], ...STREAM_SERVERS.map((r) => [r, { as: $t("아시아"), eu: $t("유럽"), na: $t("아메리카") }[r] || r])]), $t("영상이 자주 끊기면 바꿔 보세요. 고른 곳이 꽉 차면 다른 곳에서 받아요 (다음 영상부터)"));
+    else srv == null ? void 0 : srv.remove();
     const dft = $(".sx-defaults", page);
     if (dft && SERVER_SETTINGS && !PUBLIC) {
       dft.hidden = false;
       dft.onclick = async () => {
-        const own = ["tv", "nativeIphone", "fx"];
+        const own = ["tv", "nativeIphone", "fx", "streamServer"];
         const vals = Object.fromEntries(Object.entries({ ...settings }).filter(([k, v]) => !own.includes(k) && (v === null || typeof v !== "object")));
         try {
           await api("/api/p/server/settings", { method: "POST", body: { values: { HT_CLIENT_DEFAULTS: vals } } });
@@ -1215,6 +1352,33 @@ function settingsPage(page) {
     (_a = $(".sx-main", page)) == null ? void 0 : _a.insertAdjacentHTML("beforeend", `<a class="sx-ver" href="${releaseUrl(SERVER_VERSION)}" target="_blank" rel="noopener">${esc($t("튜브하우스"))} v${esc(SERVER_VERSION)}</a>`);
   });
   recSettings(page);
+  const langButton = $(".rec-languages", page);
+  const showLanguages = () => {
+    const names = LANGS.filter(([code]) => S.recLanguages.includes(code)).map(([, name]) => name);
+    langButton.textContent = names.length ? names.join(", ") : $t("모든 언어");
+  };
+  showLanguages();
+  langButton.onclick = () => {
+    const { box } = dialog(`<div class="dh"><b>${esc($t("추천 영상 언어"))}</b><button data-close>${icon("close")}</button></div>
+      <label class="chk"><input type="checkbox" class="all"> ${esc($t("모든 언어"))}</label>
+      <div class="savelist">${LANGS.map(([code, name]) => `<label class="chk"><input type="checkbox" value="${esc(code)}" ${S.recLanguages.includes(code) ? "checked" : ""}> ${esc(name)}</label>`).join("")}</div>
+      <label class="chk"><input type="checkbox" class="unknown" ${S.hideUnknownLanguage ? "checked" : ""}> ${esc($t("언어를 알 수 없는 영상 숨기기"))}</label>
+      <div class="newpl"><button class="pill" data-close>${esc($t("완료"))}</button></div>`);
+    const all = $(".all", box), unknown = $(".unknown", box), choices = $$(".savelist input", box);
+    all.checked = unknown.disabled = !S.recLanguages.length;
+    box.onchange = (e) => {
+      if (e.target === unknown) {
+        S.hideUnknownLanguage = unknown.checked;
+        return;
+      }
+      if (e.target === all) choices.forEach((c) => {
+        c.checked = false;
+      });
+      S.recLanguages = choices.filter((c) => c.checked).map((c) => c.value);
+      all.checked = unknown.disabled = !S.recLanguages.length;
+      showLanguages();
+    };
+  };
   let cur = "", raf = 0, held = 0;
   const nav = $(".sx-nav nav", page);
   const mark = (id) => {
@@ -1413,6 +1577,7 @@ export {
   channel,
   channelsMgr,
   exportDialog,
+  groupPicker,
   hashtag,
   history,
   home,
@@ -1423,10 +1588,12 @@ export {
   plTotal,
   playlist,
   playlists,
+  popularShorts,
   refreshHome,
   saved,
   search,
   settingsPage,
+  shortsQueue,
   subscriptions,
   topicShelves,
   trending,

@@ -65,6 +65,10 @@ const DEFAULTS = {
   fpsPref: "",
   // #411: "" 60 fps first (as before) | "res" resolution first, 60 fps at that size
   dataSaver: false,
+  fitScreen: false,
+  // nothing above what this screen can show (#561)
+  streamServer: "",
+  // where the videos come from, on an instance with servers in several places: "" near | as | eu | na
   audioLang: "",
   // the dubbed language picked last (e.g. "ko"); "" = the original
   shortsAudioLang: "",
@@ -105,6 +109,8 @@ const DEFAULTS = {
   dearrowThumbs: true,
   // and thumbnails
   miniplayer: true,
+  miniStay: false,
+  // while the mini player shows, a video clicked elsewhere plays in it (#688)
   annotations: true,
   trTitles: false,
   // video titles written in another script, shown in the interface language (asked through the server)
@@ -118,6 +124,9 @@ const DEFAULTS = {
   // Home: the Shorts row (#259)
   homeContinue: true,
   // Home: "Continue watching" under the greeting
+  recLanguages: [],
+  // empty = all languages, independent of the interface
+  hideUnknownLanguage: false,
   homeRelated: true,
   // Home: videos like the ones you watched
   homeTrending: true,
@@ -160,6 +169,18 @@ const settings = new Proxy({ ...DEFAULTS, ...SET }, {
     }
     dispatchEvent(new CustomEvent("settings", { detail: k }));
     return true;
+  }
+});
+function serverCookie() {
+  const v = /^(as|eu|na)$/.test(settings.streamServer) ? settings.streamServer : "";
+  if (!v && !document.cookie.includes("th_server=")) return;
+  document.cookie = `th_server=${v}; Path=/; Max-Age=${v ? 31536e3 : 0}; SameSite=Lax`;
+}
+serverCookie();
+addEventListener("settings", (e) => {
+  if (e.detail === "streamServer") {
+    serverCookie();
+    dropCache("/api/v1/videos/");
   }
 });
 const local = {
@@ -249,6 +270,7 @@ async function api(path, { method = "GET", body, ttl = 0, signal, quiet = false 
 let PUBLIC = false;
 let GUEST = false;
 let INSTANCE_PUBLIC = false;
+let STREAM_SERVERS = [];
 let SERVER_MAX_H = Infinity;
 let NAME = "";
 let LINKS = [];
@@ -267,6 +289,7 @@ const siteName = () => pickName(NAME) || $t("튜브하우스");
 const modeReady = fetch("/api/p/health", { credentials: "same-origin" }).then((r) => r.ok ? r.json() : {}).then((h) => {
   PUBLIC = INSTANCE_PUBLIC = !!h.public;
   SERVER_MAX_H = +h.max_height || Infinity;
+  STREAM_SERVERS = Array.isArray(h.stream_servers) ? h.stream_servers : [];
   NAME = typeof h.name === "string" || h.name && typeof h.name === "object" ? h.name : "";
   LINKS = Array.isArray(h.links) ? h.links : [];
   LOGO = typeof h.logo === "string" ? h.logo : "";
@@ -443,7 +466,8 @@ function normVideo(v) {
     authorThumb: v.authorThumb || pickThumb(v.authorThumbnails, 68),
     verified: !!v.authorVerified,
     short: !!v.short,
-    desc: v.description || "",
+    desc: v.description || v.desc || "",
+    defaultAudioLanguage: v.defaultAudioLanguage || "",
     is4k: !!v.is4k,
     cc: !!v.hasCaptions,
     isNew: !!v.isNew,
@@ -728,6 +752,7 @@ export {
   SERVER_MAX_H,
   SERVER_SETTINGS,
   SERVER_VERSION,
+  STREAM_SERVERS,
   ago,
   api,
   copy,

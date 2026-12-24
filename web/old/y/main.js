@@ -1,9 +1,10 @@
 import { $, $$, esc, icon, api, lib, settings, local, toast, thumb, normVideo, ago, modeReady, siteName, pickName, LINKS, LOGO, SERVER_VERSION, releaseUrl, GUEST, toGate, incognito } from "./util.js";
 import { dialog } from "./core.js";
-import { player, routes, state, loadLib, navigate, render, renderGuideSubs, popup, mi, keysDialog, initCardHover, markRestore, saveScroll, known, videoMenu, pageCleanup } from "./core.js";
+import { player, routes, state, loadLib, navigate, render, renderGuideSubs, popup, mi, keysDialog, initCardHover, markRestore, saveScroll, known, remember, videoMenu, pageCleanup } from "./core.js";
+import { matchesLanguage } from "./recommendation-language.js";
 import * as P from "./pages.js";
 import * as MU from "./music.js";
-import { watch, shorts, initMini, dockMini, stopPlayer } from "./watch.js";
+import { watch, shorts, initMini, dockMini, stopPlayer, playMini } from "./watch.js";
 import { initTV } from "./tv.js";
 import { initDeArrow } from "./dearrow.js";
 import { initAvatars } from "./avatars.js";
@@ -48,36 +49,27 @@ modeReady.then(() => {
 routes.push(
   [/^\/$/, P.home, { name: "home" }],
   [/^\/watch$/, watch, { name: "watch" }],
-  [/^\/shorts\/([\w-]{11})$/, (page, m, alive) => settings.calm || settings.hideShorts ? navigate(`/watch?v=${m[1]}`, { replace: true }) : shorts(page, m, alive), { name: "shorts" }],
-  [/^\/shorts\/?$/, async (page) => {
+  [/^\/shorts\/([\w-]{11})$/, (page, m, alive) => settings.calm || settings.hideShorts ? navigate(`/watch?v=${m[1]}`, { replace: true }) : shorts(page, m[1], alive), { name: "shorts" }],
+  [/^\/shorts\/?$/, async (page, m, alive) => {
     if (settings.calm || settings.hideShorts) return navigate("/", { replace: true });
-    let id = null;
+    let items = [], source = "recommended";
     try {
-      const r = await lib(`shorts/next?n=10&region=${REGION}`, { quiet: true });
-      const s = r.items.map((x) => x.id);
-      if (s.length) {
-        sessionStorage.setItem("yt.shortsCtx", JSON.stringify(s));
-        id = s[0];
-      }
+      const r = await lib(`shorts/next?n=${settings.recLanguages.length ? 30 : 10}&region=${REGION}`, { quiet: true });
+      items = r.items.filter((x) => matchesLanguage(x, settings, { pendingDetails: true }));
     } catch (e) {
     }
-    if (!id) try {
+    if (!items.length) try {
       const f = await lib("feed", { ttl: 12e4 });
-      const s = f.items.filter((x) => x.short).map((x) => x.id);
-      if (s.length) {
-        sessionStorage.setItem("yt.shortsCtx", JSON.stringify(s));
-        id = s[0];
-      }
+      items = f.items.filter((x) => x.short);
+      if (items.length) source = "subscriptions";
     } catch (e) {
     }
-    if (!id) {
-      const r = await api(`/api/v1/search?q=%23shorts&type=video&duration=short&region=${REGION}&sort=views&date=week`, { ttl: 6e5 });
-      const s = r.filter((x) => x.videoId).map((x) => x.videoId);
-      sessionStorage.setItem("yt.shortsCtx", JSON.stringify(s));
-      id = s[0];
-    }
-    if (id) navigate(`/shorts/${id}`, { replace: true });
-    else page.innerHTML = `<div class="empty"><p>${$t("Shorts 를 찾지 못했어요")}</p></div>`;
+    if (!items.length) items = await P.popularShorts({ pendingDetails: true });
+    if (!alive()) return;
+    const ids = remember(items).map((x) => x.id);
+    P.shortsQueue(ids, source);
+    if (ids.length) return shorts(page, ids[0], alive, source === "recommended");
+    page.innerHTML = `<div class="empty"><p>${esc($t("Shorts 를 찾지 못했어요"))}</p></div>`;
   }, { name: "shorts" }],
   [/^\/results$/, P.search, { name: "search" }],
   [/^\/(channel\/UC[\w-]{22}|@[^/]+|c\/[^/]+|user\/[^/]+)(\/(videos|shorts|streams|playlists|community|search|featured))?\/?$/, P.channel, { name: "channel" }],
@@ -130,7 +122,8 @@ document.addEventListener("click", (e) => {
     import("./core.js").then(({ setSub, isSub }) => {
       const cid = sb.dataset.subbtn;
       if (isSub(cid)) {
-        popup(sb, mi("unsub", "close", $t("구독 취소")), (a2) => {
+        popup(sb, mi("group", "add", $t("그룹에 추가")) + mi("unsub", "close", $t("구독 취소")), (a2) => {
+          if (a2 === "group") P.groupPicker(cid);
           if (a2 === "unsub") setSub(cid, sb.dataset.name, sb.dataset.thumb, false);
         }, { align: "left" });
       } else setSub(cid, sb.dataset.name, sb.dataset.thumb, true);
@@ -148,6 +141,7 @@ document.addEventListener("click", (e) => {
     if (a.classList.contains("logo") && state.route === "home") P.refreshHome();
     return;
   }
+  if (u.pathname === "/watch" && settings.miniStay && playMini(u.pathname + u.search)) return;
   navigate(u.pathname + u.search + u.hash);
 });
 addEventListener("popstate", () => {

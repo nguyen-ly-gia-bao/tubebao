@@ -1,11 +1,13 @@
 var _a;
 import { $, $$, el, esc, icon, fmtTime, settings, toast, copy, localUrl, parseT, toGate, SERVER_MAX_H, PUBLIC, INSTANCE_PUBLIC, IPHONE, IPAD, siteName, LIVE_CC_ENGINES, kept, modeReady } from "./util.js";
+const screenCap = (w = screen.width, h = screen.height, dpr = devicePixelRatio || 1) => [360, 480, 720, 1080, 1440, 2160, 4320].find((q) => q >= Math.round(Math.min(w, h) * dpr) - 8) || 4320;
 const Q = (t) => t.width && t.height ? Math.min(t.width, t.height) : t.height || 0;
 import { $t, LANG, LANGS, LOCALE } from "./i18n.js";
 import { sound } from "./sound.js";
 import { sha256Prefix } from "./sha256.js";
 import { installDashCapabilities } from "./dash-capabilities.js";
 import { SPEEDS, startRate, isPick, readPick } from "./speed.js";
+import { fitBufferRange } from "./buffer.js";
 const isTouch = matchMedia("(pointer: coarse)").matches;
 const SB_CATS = {
   sponsor: [$t("스폰서"), "#00d400"],
@@ -106,6 +108,8 @@ function loadShaka() {
     document.head.append(s);
   }));
 }
+const SAMSUNG_TV = /Tizen|SMART-TV.*Samsung/i.test(navigator.userAgent);
+const LG_TV = /Web0S|webOS/i.test(navigator.userAgent);
 const TV_DEVICE = /TubeHausTV|HomeTubeTV|Android TV|GoogleTV|Google TV|AFT[A-Z]|BRAVIA|SMART-TV|SmartTV|HbbTV|Tizen|Web0S|webOS|TV Bro|Puffin.*TV|CrKey|AndroidTV/i.test(navigator.userAgent);
 setTimeout(() => (window.requestIdleCallback || ((f) => f()))(() => loadShaka().catch(() => {
 }), { timeout: 8e3 }), TV_DEVICE ? 6e3 : 0);
@@ -126,6 +130,7 @@ function audioName(o) {
 }
 class Player {
   constructor() {
+    this.stopGeneration = 0;
     this.on = {};
     this.info = null;
     this.chapters = [];
@@ -251,17 +256,23 @@ class Player {
   }
   // ------------------------------------------------------------ load
   async load(info, { start = 0, autoplay = true } = {}) {
-    var _a2, _b;
+    var _a2, _b, _c;
+    const generation = this.stopGeneration;
+    const stopped = () => generation !== this.stopGeneration;
     (_b = this.snd) == null ? void 0 : _b.level((_a2 = info.loudnessDb) != null ? _a2 : NaN);
+    if (this.voice && ((_c = this.info) == null ? void 0 : _c.videoId) !== info.videoId) this.voiceOver(false);
     this.rateLoading = true;
     this.root.classList.remove("held2x");
     await modeReady;
+    if (stopped()) return;
     const keptFile = info.liveNow ? null : (await kept())[info.videoId];
+    if (stopped()) return;
     this.keptFile = keptFile && !(/\.webm$/.test(keptFile.file || "") && (IPHONE || IPAD)) ? `/api/p/yt/saved/file?id=${encodeURIComponent(info.videoId)}` : null;
     const muxed = !info.liveNow && !(info.adaptiveFormats || []).length && (info.formatStreams || []).at(-1);
     if (!this.keptFile && muxed) this.keptFile = `/latest_version?id=${encodeURIComponent(info.videoId)}&itag=${encodeURIComponent(muxed.itag)}`;
-    let native = this.native = !!this.keptFile || (IPHONE || IPAD) && settings.nativeIphone && !(info.liveNow && !info.hlsUrl);
+    let native = this.native = !!this.keptFile || (LG_TV || this.ownPlayer || (IPHONE || IPAD) && settings.nativeIphone) && !(info.liveNow && !info.hlsUrl);
     if (!native || this.keptFile) await this.init();
+    if (stopped()) return;
     this.info = info;
     this.live = !!(info.liveNow && info.hlsUrl);
     this.lockH = null;
@@ -297,6 +308,7 @@ class Player {
       r.classList.remove("native", "buffering");
       this.hideErr();
       await this.init();
+      if (stopped()) return;
       r.classList.add("buffering");
     }
     if (!native) {
@@ -308,13 +320,17 @@ class Player {
       const pre = !this.live && !start ? this.takePreload(info.videoId) : null;
       try {
         const pm = pre && await pre.catch(() => null);
+        if (stopped()) {
+          pm == null ? void 0 : pm.destroy();
+          return;
+        }
         if (pm) await this.sp.load(pm).catch((e) => {
-          if ((e == null ? void 0 : e.code) === 7e3) throw e;
+          if (stopped() || (e == null ? void 0 : e.code) === 7e3) throw e;
           return this.sp.load(src, 0);
         });
         else await this.sp.load(src, this.live ? null : start || 0);
       } catch (e) {
-        if (e && e.code === 7e3) return;
+        if (stopped() || (e == null ? void 0 : e.code) === 7e3) return;
         if (this.live || this.info !== info) {
           this.onError(e);
           return;
@@ -322,12 +338,13 @@ class Player {
         try {
           await this.sp.load(`/api/manifest/dash/id/${info.videoId}?local=true`, start || 0, "application/dash+xml");
         } catch (e2) {
-          if (e2 && e2.code === 7e3) return;
+          if (stopped() || (e2 == null ? void 0 : e2.code) === 7e3) return;
           this.onError(e2);
           return;
         }
       }
     }
+    if (stopped()) return;
     let pick = null;
     try {
       pick = readPick(sessionStorage.getItem("yt.speed"));
@@ -339,6 +356,7 @@ class Player {
     this.startAudio();
     if (!native) {
       await this.rateTracks();
+      if (stopped()) return;
       this.applyDefaultQuality();
     }
     this.dropWatch();
@@ -362,7 +380,7 @@ class Player {
       }).catch(() => {
       });
     }
-    if (autoplay && !this.yielded) this.play();
+    if (autoplay && !this.yielded && !stopped()) this.play();
   }
   // native path (see load): the browser's own player. VOD comes as the HLS the server builds from the MP4 streams
   // (/api/p/hls), live as the server's live HLS. Resolves false if superseded or if the stream would not start
@@ -387,6 +405,13 @@ class Player {
           ac.abort();
           no(v.error);
         }, { signal: ac.signal });
+        if (LG_TV || this.ownPlayer) {
+          const t = setTimeout(() => {
+            ac.abort();
+            no(new Error("timeout"));
+          }, 25e3);
+          ac.signal.addEventListener("abort", () => clearTimeout(t));
+        }
       });
     } catch (e) {
       return false;
@@ -462,11 +487,13 @@ class Player {
     return [0, this.video.duration || ((_a2 = this.info) == null ? void 0 : _a2.lengthSeconds) || 0];
   }
   stop() {
+    this.stopGeneration++;
     this.video.pause();
     if (this.sp) this.sp.unload().catch(() => {
     });
     this.releaseNative();
     this.info = null;
+    if (this.voice) this.voiceOver(false);
   }
   // ------------------------------------------------------------ quality
   tracks() {
@@ -534,9 +561,11 @@ class Player {
   }
   fitBuffer(t) {
     if (this.live || !t) return;
-    const secs = 12e7 * 8 / (t.bandwidth || 5e6);
-    const goal = Math.max(8, Math.min(+settings.buffer || (TV_DEVICE ? 20 : settings.dataSaver ? 30 : 120), Math.floor(secs * 0.8)));
-    const behind = Math.max(3, Math.min(TV_DEVICE ? 10 : 30, Math.floor(secs * 0.2)));
+    const { goal, behind } = fitBufferRange(t.bandwidth, {
+      bufferSetting: settings.buffer,
+      dataSaver: settings.dataSaver,
+      tvDevice: TV_DEVICE
+    });
     this.sp.configure({ streaming: { bufferingGoal: goal, bufferBehind: behind } });
   }
   // The next Short, as YouTube's own Shorts do: its list and the first pieces of sound and picture fetched while
@@ -570,8 +599,8 @@ class Player {
   }
   userCap() {
     if (settings.dataSaver) return 480;
-    if (settings.quality !== "auto" && settings.quality !== "max") return +settings.quality;
-    return Infinity;
+    const cap = settings.quality !== "auto" && settings.quality !== "max" ? +settings.quality : Infinity;
+    return settings.fitScreen ? Math.min(cap, screenCap()) : cap;
   }
   applyDefaultQuality() {
     let cap = this.capHeight();
@@ -588,6 +617,10 @@ class Player {
   }
   dropWatch() {
     clearInterval(this.dropT);
+    if (LG_TV && this.native && !this.live) {
+      this.nativeWatch();
+      return;
+    }
     let last = null, bad = 0, stuck = 0;
     this.dropT = setInterval(() => {
       var _a2;
@@ -630,6 +663,41 @@ class Player {
         }
       }
       last = q;
+    }, 4e3);
+  }
+  // An LG TV's own player can stand still with seconds of video loaded and never say a word (#684): opened again at
+  // the same place after 24 s, twice at most (counted anew after 2 minutes of playing)
+  nativeWatch() {
+    const info = this.info, v = this.video;
+    let at = -1, still = 0, moving = 0, tries = 0, busy = false;
+    const timer = this.dropT = setInterval(async () => {
+      var _a2, _b;
+      if (this.info !== info || !this.native) {
+        clearInterval(timer);
+        return;
+      }
+      if (busy) return;
+      if (v.paused || v.seeking || v.ended || v.error || v.currentTime > v.duration - 3) {
+        at = -1;
+        still = 0;
+        return;
+      }
+      if (v.currentTime !== at) {
+        at = v.currentTime;
+        still = 0;
+        if (++moving >= 30) tries = 0;
+        return;
+      }
+      moving = 0;
+      if (++still < 6 || tries >= 2) return;
+      still = 0;
+      tries++;
+      busy = true;
+      const ok = await this.loadNative(info, at);
+      busy = false;
+      if (this.info !== info || this.dropT !== timer) return;
+      if (ok) this.play();
+      else (_b = (_a2 = this.on).reload) == null ? void 0 : _b.call(_a2, info.videoId, at);
     }, 4e3);
   }
   guard() {
@@ -692,6 +760,7 @@ class Player {
   }
   async setCaption(c) {
     this.capTrack = c;
+    if (this.voice) this.hush();
     this.cues = null;
     this.q(".b-cc").classList.toggle("on", !!c);
     this.renderCaption(true);
@@ -821,6 +890,59 @@ class Player {
       }
       if (this.capTrack) this.flash(this.capTrack.label);
     }
+  }
+  // Voice-over: the captions read aloud by the device's own voice (speechSynthesis), the video turned down meanwhile.
+  // Off again with the next video. A line that comes while the one before is still read is read faster, and only
+  // the newest one waits, so the voice never falls far behind the picture.
+  voiceOver(on) {
+    this.voice = !!on;
+    this.hush();
+  }
+  hush() {
+    this.spoken = null;
+    if (window.speechSynthesis) speechSynthesis.cancel();
+    this.duck(false);
+  }
+  duck(on) {
+    if (!!this.ducked === !!on) return;
+    if (on) {
+      this.ducked = { v: this.video.volume };
+      this.video.volume = this.ducked.v * 0.25;
+    } else {
+      const was = this.ducked.v;
+      this.ducked = null;
+      this.video.volume = was;
+    }
+  }
+  speakCaption() {
+    if (!this.voice || !this.capTrack || !this.cues || !window.speechSynthesis) return;
+    if (this.video.paused) {
+      if (this.ducked) this.hush();
+      return;
+    }
+    const t = this.video.currentTime;
+    let c = null;
+    for (const x of this.cues) {
+      if (x.s > t) break;
+      if (x.e > t) c = x;
+    }
+    if (!c || c === this.spoken) return;
+    const last = this.spoken ? this.spoken.text.split("\n") : [];
+    const text = c.text.split("\n").filter((l) => !last.includes(l)).join(" ").replace(/\[[^\]]*\]|♪/g, "").trim();
+    this.spoken = c;
+    if (!text) return;
+    const busy = speechSynthesis.speaking;
+    if (speechSynthesis.pending) speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = this.capTrack.lang && this.capTrack.lang !== "auto" ? this.capTrack.lang : LANG;
+    u.rate = Math.min(2, this.video.playbackRate * (busy ? 1.4 : 1.1));
+    u.onstart = () => {
+      if (this.voice) this.duck(true);
+    };
+    u.onend = u.onerror = () => {
+      if (!speechSynthesis.speaking && !speechSynthesis.pending) this.duck(false);
+    };
+    speechSynthesis.speak(u);
   }
   renderCaption(force) {
     const box = this.q(".ytp-caption");
@@ -1042,7 +1164,9 @@ class Player {
     v.addEventListener("loadeddata", () => r.classList.remove("poster"));
     v.addEventListener("durationchange", () => this.drawSegs());
     v.addEventListener("volumechange", () => {
-      if (!v.muted && v.volume > 0) settings.volume = v.volume;
+      if (this.ducked) {
+        if (Math.abs(v.volume - this.ducked.v * 0.25) > 0.01) this.ducked.v = v.volume;
+      } else if (!v.muted && v.volume > 0) settings.volume = v.volume;
       if (!v.muted && this.autoMuted) {
         this.autoMuted = false;
         this.root.classList.remove("automuted");
@@ -1451,6 +1575,19 @@ class Player {
     void b.offsetWidth;
     b.classList.add("go");
   }
+  /** the next chapter, or back to this one's start (near its start, to the one before); false without chapters */
+  chapterStep(d) {
+    const list = this.chapters, t = this.video.currentTime;
+    if (!list.length) return false;
+    let at = list.length - 1;
+    while (at > 0 && list[at].start > t + 0.5) at--;
+    const to = d > 0 ? list[at + 1] : t - list[at].start > 3 ? list[at] : list[Math.max(0, at - 1)];
+    if (to) {
+      this.seek(to.start);
+      this.flash(to.title);
+    }
+    return true;
+  }
   seekFx(side, n) {
     const f = this.q(side < 0 ? ".ytp-seekfx.l" : ".ytp-seekfx.r");
     f.querySelector("span").textContent = $t("{0}초", n);
@@ -1553,7 +1690,7 @@ class Player {
       return head($t("화질")) + this.heights().map((x) => opt("quality", Q(x), this.qLabel(x), this.lockH === Q(x), Q(x) >= 4320 ? "8K" : Q(x) >= 2160 ? "4K" : Q(x) >= 720 ? "HD" : "")).join("");
     }
     if (page === "cc") {
-      return head($t("자막")) + opt("cc", "", $t("사용 안함"), !this.capTrack) + this.captionList().map((c, i) => opt("cc", i, esc(c.label), this.capTrack && this.capTrack.url === c.url)).join("") + `<div class="mo" data-a="go:capstyle"><i class=sp></i><span>${$t("옵션 (크기·배경)")}</span></div>`;
+      return head($t("자막")) + opt("cc", "", $t("사용 안함"), !this.capTrack) + (window.speechSynthesis && this.capTrack ? `<div class="mi" data-a="voice">${icon("audio")}<span class="lb">${$t("자막 소리로 읽기")}</span><span class="tg ${this.voice ? "on" : ""}"><i></i></span></div>` : "") + this.captionList().map((c, i) => opt("cc", i, esc(c.label), this.capTrack && this.capTrack.url === c.url)).join("") + `<div class="mo" data-a="go:capstyle"><i class=sp></i><span>${$t("옵션 (크기·배경)")}</span></div>`;
     }
     if (page === "capstyle") {
       return `<div class="mh" data-a="go:cc">${icon("left")}<span>${$t("자막 옵션")}</span></div>` + [50, 75, 100, 150, 200].map((s) => opt("capsize", s, `${$t("글자 크기 {0}%", s)}`, settings.capSize === s)).join("") + [0, 50, 75, 100].map((s) => opt("capbg", s, `${$t("배경 불투명도 {0}%", s)}`, settings.capBg === s)).join("");
@@ -1602,6 +1739,10 @@ class Player {
       if (c && !c.poll) settings.capLang = c.lang.slice(0, 2);
       this.setCaption(c);
       return this.closeMenu();
+    }
+    if (a === "voice") {
+      this.voiceOver(!this.voice);
+      return this.openMenu("cc");
     }
     if (a === "capsize") {
       settings.capSize = +val;
@@ -1739,19 +1880,26 @@ class Player {
     this.q(".ytp-ctx").classList.remove("show");
   }
   // ------------------------------------------------------------ end screen / errors
+  // Update only the preview so a late recommendation keeps the timer and button handlers.
+  updateEndCard(next) {
+    const card = this.q(".ytp-end.show .nx-card");
+    if (!card) return;
+    if (!next) return this.hideEnd();
+    card.querySelector("img").src = `/vi/${next.id}/mqdefault.jpg`;
+    card.querySelector(".nx-t").textContent = next.title || "";
+    card.querySelector(".nx-a").textContent = next.author || "";
+  }
   showEnd(next, seconds, onGo, onCancel) {
     const e = this.q(".ytp-end");
-    if (!next) {
-      e.innerHTML = "";
-      return;
-    }
+    if (!next) return this.hideEnd();
     e.innerHTML = `
       <div class="nx">
         <div class="nx-h">${$t("다음 동영상")} <b class="cnt">${seconds}</b></div>
-        <div class="nx-card"><img src="/vi/${esc(next.id)}/mqdefault.jpg" alt=""><div><div class="nx-t">${esc(next.title)}</div><div class="nx-a">${esc(next.author)}</div></div></div>
+        <div class="nx-card"><img alt=""><div><div class="nx-t"></div><div class="nx-a"></div></div></div>
         <div class="nx-b"><button class="cancel">${$t("취소")}</button><button class="go">${$t("지금 재생")}</button></div>
       </div>`;
     e.classList.add("show");
+    this.updateEndCard(next);
     this.showCtl(true);
     let n = seconds;
     clearInterval(this.endT);
@@ -1789,7 +1937,7 @@ class Player {
     this.q(".ytp-end").classList.remove("show");
   }
   onError(err) {
-    var _a2, _b;
+    var _a2, _b, _c, _d;
     const d = err || {};
     console.warn("player error", d);
     const status = d.data && d.data[1];
@@ -1800,18 +1948,22 @@ class Player {
       });
     }
     if (this.retriedAt && Date.now() - this.retriedAt > 6e4) this.retried = 0;
+    if (SAMSUNG_TV && d.category === 3 && !this.ownPlayer && this.info) {
+      this.ownPlayer = true;
+      return (_b = (_a2 = this.on).reload) == null ? void 0 : _b.call(_a2, this.info.videoId, this.video.currentTime);
+    }
     if (this.info && this.retried < 2 && (d.code === 1001 || d.code === 1002 || d.code === 3016 || d.category === 3)) {
       this.retried++;
       this.retriedAt = Date.now();
       const t = this.video.currentTime, info = this.info;
-      (_b = (_a2 = this.on).reload) == null ? void 0 : _b.call(_a2, info.videoId, t);
+      (_d = (_c = this.on).reload) == null ? void 0 : _d.call(_c, info.videoId, t);
       return;
     }
     if (d.severity === 1) return;
     this.showErr(`${$t("재생 중 문제가 생겼어요 (오류 {0})", d.code || "?")}`, $t("다시 시도"), () => {
-      var _a3, _b2, _c;
+      var _a3, _b2, _c2;
       this.yielded = false;
-      (_c = (_b2 = this.on).reload) == null ? void 0 : _c.call(_b2, (_a3 = this.info) == null ? void 0 : _a3.videoId, this.video.currentTime);
+      (_c2 = (_b2 = this.on).reload) == null ? void 0 : _c2.call(_b2, (_a3 = this.info) == null ? void 0 : _a3.videoId, this.video.currentTime);
     });
   }
   showErr(msg, btn, fn) {
@@ -1866,6 +2018,7 @@ class Player {
         cb.innerHTML = txt ? `${esc(txt)} ${icon("right")}` : "";
       }
       this.sponsorCheck();
+      this.speakCaption();
       if (this.sleepAt > 0 && Date.now() > this.sleepAt) {
         this.sleepAt = 0;
         v.pause();
@@ -2006,6 +2159,8 @@ class Player {
   key(e) {
     var _a2, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k;
     const v = this.video, k = e.key;
+    const mod = /Mac/.test(navigator.platform) ? e.altKey && !e.ctrlKey : e.ctrlKey && !e.altKey;
+    if (mod && !e.metaKey && !e.shiftKey && (k === "ArrowLeft" || k === "ArrowRight")) return this.chapterStep(k === "ArrowLeft" ? -1 : 1);
     if ((e.ctrlKey || e.metaKey || e.altKey) && !((_a2 = e.getModifierState) == null ? void 0 : _a2.call(e, "AltGraph"))) return false;
     const frame = 1 / (((_b = this.curTrack()) == null ? void 0 : _b.frameRate) || 30);
     const step = k === "<" || e.shiftKey && e.code === "Comma" ? -1 : k === ">" || e.shiftKey && e.code === "Period" ? 1 : 0;
@@ -2105,6 +2260,7 @@ class Player {
   }
 }
 export {
+  LG_TV,
   Player,
   SB_CATS,
   TV_DEVICE,
@@ -2112,5 +2268,6 @@ export {
   capText,
   captionSources,
   loadShaka,
-  parseChapters
+  parseChapters,
+  screenCap
 };
