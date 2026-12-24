@@ -79,6 +79,75 @@ class BotDetection(unittest.TestCase):
         self.assertFalse(ts.yt_blocked(body=b"<html>ok</html>"))
 
 
+class SorryPage(unittest.TestCase):
+    """Google's "Sorry..." page in place of an InnerTube answer (a flagged WARP address): one new address, same
+    request again (no network)"""
+    SORRY = (b'<html><head><meta http-equiv="content-type" content="text/html; charset=utf-8"/><title>Sorry...</title>'
+             b'</head><body>Our systems have detected unusual traffic from your computer network.</body></html>')
+
+    def setUp(self):
+        self.real = ts._it_post, ts.warp_rotate
+        self.rotations, self.gaps = [], []
+
+    def tearDown(self):
+        ts._it_post, ts.warp_rotate = self.real
+
+    def answers(self, *got):
+        got = iter(got)
+        self.asked = 0
+
+        def post(*a, **k):
+            self.asked += 1
+            return next(got)
+        ts._it_post = post
+
+    def rotate(self, ok=True):
+        def rot(why, started, gap=None):
+            self.rotations.append(why)
+            self.gaps.append(gap)
+            return ok
+        ts.warp_rotate = rot
+
+    def test_the_page_is_recognised(self):
+        self.assertTrue(ts.yt_sorry(self.SORRY))
+        self.assertTrue(ts.yt_sorry(b"<a href='https://www.google.com/sorry/index?continue=x'>"))
+        self.assertFalse(ts.yt_sorry(b'{"error": {"code": 403, "message": "The caller does not have permission"}}'))
+        self.assertFalse(ts.yt_sorry(b""))
+        self.assertFalse(ts.yt_sorry(None))
+
+    def test_new_address_then_the_same_request_again(self):
+        self.answers((403, self.SORRY), (200, b'{"ok": 1}'))
+        self.rotate()
+        self.assertEqual(ts.it_call("search", {"query": "x"}, visitor=False), {"ok": 1})
+        self.assertEqual((self.asked, self.rotations), (2, ["search sorry"]))
+
+    def test_the_new_address_can_be_flagged_too(self):
+        self.answers((403, self.SORRY), (403, self.SORRY), (200, b'{"ok": 1}'))
+        self.rotate()
+        self.assertEqual(ts.it_call("search", {"query": "x"}, visitor=False), {"ok": 1})
+        self.assertEqual((self.asked, len(self.rotations)), (3, 2))
+        self.assertEqual(self.gaps, [ts.ROTATE_GAP, 0])     # the second one right away
+
+    def test_at_most_two_new_addresses_per_request(self):
+        self.answers((403, self.SORRY), (403, self.SORRY), (403, self.SORRY))
+        self.rotate()
+        with self.assertRaises(ts.EngError) as e:
+            ts.it_call("search", {"query": "x"}, visitor=False)
+        self.assertEqual((e.exception.args[0], self.asked, len(self.rotations)), ("YouTube answered 403", 3, 2))
+
+    def test_no_rotation_allowed_answers_as_before(self):
+        self.answers((403, self.SORRY))
+        self.rotate(ok=False)       # no WARP, or rotated too recently
+        self.assertRaises(ts.EngError, ts.it_call, "browse", {"browseId": "x"}, visitor=False)
+        self.assertEqual(self.asked, 1)
+
+    def test_a_plain_403_does_not_rotate(self):
+        self.answers((403, b'{"error": {"code": 403}}'))
+        self.rotate()
+        self.assertRaises(ts.EngError, ts.it_call, "browse", {"browseId": "x"}, visitor=False)
+        self.assertEqual((self.asked, self.rotations), (1, []))
+
+
 class ClientDefaults(unittest.TestCase):
     def test_only_plain_values_under_short_names_are_kept(self):
         d = ts._client_defaults('{"theme": "dark", "autoplay": false, "speed": 1.5, "x-y": 1, "o": {"a": 1}, "s": "%s"}' % ("a" * 300))
@@ -3003,6 +3072,137 @@ class Accounts(unittest.TestCase):
         self.assertIsNone(ts.session_user(old))
 
 
+class PeopleAndSecurity(unittest.TestCase):
+    """the owner's list of accounts and security log, an app's old password, single sign-on on two addresses, link previews"""
+
+    def setUp(self):
+        keep = {k: getattr(ts, k) for k in ("ACCOUNTS", "USERS", "SIGNINS", "SECURITY", "STATE", "GUESTS", "PUBLIC_MODE", "OIDC", "PUBLICS", "PUBLIC")}
+
+        def restore():
+            for k, v in keep.items():
+                setattr(ts, k, v)
+            for x in (ts.auth_tries, ts.basic_ok, ts.basic_no, ts.oidc_pending, ts.preview_mem):
+                x.clear()
+        self.addCleanup(restore)
+        d = tempfile.mkdtemp(prefix="th-people-")
+        self.addCleanup(shutil.rmtree, d, True)
+        ts.STATE = d
+        ts.USERS, ts.SIGNINS, ts.SECURITY = (os.path.join(d, x) for x in ("users.json", "signins.json", "security.json"))
+        ts.ACCOUNTS, ts.GUESTS, ts.PUBLIC_MODE, ts.OIDC = True, False, False, False
+        for x in (ts.auth_tries, ts.basic_ok, ts.basic_no):
+            x.clear()
+        self.assertEqual(ts.auth_signup({"username": "boss", "password": "boss password"}, "1.1.1.1")[0], 200)
+        self.assertEqual(ts.auth_signup({"username": "kid", "password": "kid password"}, "1.1.1.1")[0], 200)
+        users = ts.jload(ts.USERS, {})
+        users["kid"]["created"] += 5
+        ts.jsave(ts.USERS, users)
+
+    def serve(self):
+        srv = ts.Server(("127.0.0.1", 0), ts.H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+
+        def ask(method, path, body=None, **head):
+            import http.client
+            c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+            c.request(method, path, json.dumps(body) if body is not None else None, {k.replace("_", "-"): v for k, v in head.items()})
+            r = c.getresponse()
+            out = r.status, r.read().decode()
+            c.close()
+            return out
+        return ask
+
+    def test_an_old_password_in_one_app_does_not_hold_off_the_right_one(self):
+        for _ in range(40):
+            self.assertIsNone(ts.basic_account("kid", "old password", "9.9.9.9"))
+        self.assertEqual(ts.basic_account("kid", "kid password", "9.9.9.9"), "kid")
+        # different guesses still count
+        got = [ts.basic_account("kid", "guess %d" % i, "9.9.9.8") for i in range(12)]
+        self.assertEqual((got[0], got[-1]), (None, ""))
+
+    def test_too_many_tries_say_so_instead_of_a_wrong_password(self):
+        ask = self.serve()
+        auth = lambda pw: "Basic " + base64.b64encode(("kid:" + pw).encode()).decode()
+        codes = [ask("GET", "/api/p/auth/check", Authorization=auth("guess %d" % i))[0] for i in range(12)]
+        self.assertEqual((codes[0], codes[-1]), (401, 429))
+        self.assertEqual(ask("GET", "/api/p/yt/lib", Authorization=auth("one more"))[0], 429)
+        self.assertEqual(ask("GET", "/api/p/auth/check")[0], 401)
+
+    def test_only_the_owner_sees_and_changes_accounts(self):
+        ask = self.serve()
+        cookie = lambda u: ts.COOKIE + "=" + ts.session_make(u, 1)
+        for c in (None, cookie("kid")):
+            head = {"Cookie": c} if c else {}
+            self.assertIn(ask("GET", "/api/p/server/users", **head)[0], (401, 403))
+            self.assertIn(ask("POST", "/api/p/server/users", {"user": "boss", "act": "delete"}, **head)[0], (401, 403))
+        st, d = ask("GET", "/api/p/server/users", Cookie=cookie("boss"))
+        self.assertEqual(st, 200)
+        self.assertNotIn("hash", d)
+        self.assertEqual([(u["name"], u["owner"]) for u in json.loads(d)["users"]], [("boss", True), ("kid", False)])
+        self.assertEqual(ask("POST", "/api/p/server/users", {"user": "boss", "act": "delete"}, Cookie=cookie("boss"))[0], 400)
+
+    def test_owner_actions(self):
+        tok = ts.session_make("kid", 1)
+        self.assertEqual(ts.users_act({"user": "kid", "act": "signout"})[0], 200)
+        self.assertIsNone(ts.session_user(tok))
+        code, d = ts.users_act({"user": "kid", "act": "password"})
+        self.assertEqual(ts.auth_login({"username": "kid", "password": "kid password"}, "2.2.2.2")[0], 401)
+        self.assertEqual(ts.auth_login({"username": "kid", "password": d["password"]}, "2.2.2.2")[0], 200)
+        self.assertNotIn(d["password"], open(ts.SECURITY, encoding="utf-8").read())
+        os.makedirs(os.path.join(ts.STATE, "users", "kid"))
+        self.assertEqual(ts.users_act({"user": "kid", "act": "delete"})[0], 200)
+        self.assertEqual(list(ts.jload(ts.USERS, {})), ["boss"])
+        self.assertFalse(os.path.exists(os.path.join(ts.STATE, "users", "kid")))
+        self.assertEqual(ts.users_act({"user": "kid", "act": "delete"})[0], 404)
+
+    def test_security_log_keeps_no_typed_names_and_groups_repeats(self):
+        for i in range(5):
+            ts.auth_login({"username": "my_secret_typed", "password": "x%d" % i}, "2.2.2.3")
+        ts.auth_login({"username": "kid", "password": "x"}, "2.2.2.3")
+        log = ts.security_list()
+        self.assertEqual([(x["what"], x["user"], x["n"]) for x in log[:2]], [("wrong-password", "kid", 1), ("wrong-password", None, 5)])
+        raw = open(ts.SECURITY, encoding="utf-8").read()
+        self.assertNotIn("my_secret_typed", raw)
+        self.assertNotIn("2.2.2.3", raw)
+
+    def test_sso_goes_back_to_the_address_it_set_out_from(self):
+        from unittest import mock
+        ts.PUBLICS = ["https://tube.example.com", "https://tube.home.example"]
+        ts.PUBLIC = ts.PUBLICS[0]
+        conf = {"authorization_endpoint": "https://idp.example/auth"}
+        with mock.patch.object(ts, "_oidc_conf", lambda: conf):
+            for host, want in (("tube.home.example", "https://tube.home.example"), ("tube.example.com", "https://tube.example.com"),
+                               ("evil.example", "https://tube.example.com"), ("", "https://tube.example.com")):
+                to, state = ts.oidc_start("/", host=host)
+                q = ts.urllib.parse.parse_qs(ts.urllib.parse.urlsplit(to).query)
+                self.assertEqual(q["redirect_uri"], [want + "/api/p/auth/oidc/callback"])
+                self.assertEqual(ts.oidc_pending[state][5], want + "/api/p/auth/oidc/callback")
+
+    def test_several_public_addresses(self):
+        from unittest import mock
+        vals = {"HT_PUBLIC_URL": "https://a.example/, https://b.example", "HT_SITE": "a.example, :8080, c.example"}
+        with mock.patch.object(ts, "env", lambda k, d="": vals.get(k, d)):
+            self.assertEqual(ts._public_urls(), ["https://a.example", "https://b.example", "https://c.example"])
+        with mock.patch.object(ts, "env", lambda k, d="": d):
+            self.assertEqual(ts._public_urls(), ["http://localhost:8080"])
+
+    def test_link_preview(self):
+        from unittest import mock
+        ask = self.serve()
+        ts.preview_mem["dQw4w9WgXcQ"] = (time.time() + 60, {"title": 'A "title" <script>', "author": "Someone"})
+        for path in ("/watch?v=dQw4w9WgXcQ", "/shorts/dQw4w9WgXcQ"):
+            st, page = ask("GET", path)
+            self.assertEqual(st, 200)
+            self.assertIn('content="A &quot;title&quot; &lt;script&gt;"', page)
+            self.assertIn("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg", page)
+            self.assertNotIn("<script>", page)
+        with mock.patch.object(ts, "preview_info", side_effect=AssertionError("asked YouTube")):
+            st, page = ask("GET", "/watch?v=%22%3E%3Cb%3E")
+        self.assertEqual(st, 200)
+        self.assertNotIn("og:image", page)
+
+
 class SessionCheck(unittest.TestCase):
     """The reverse proxy asks /api/p/auth/check before nearly every request: the session is checked once a request,
     and who gets in is decided as before"""
@@ -4136,7 +4336,8 @@ class Invites(unittest.TestCase):
             real_fsync(fd)
 
         def replace(a, b):
-            seen.append({ts.INVITES: "invites", ts.USERS: "account"}.get(b, b))
+            if b != ts.SECURITY:                       # (the security log: a line after it all, nothing depends on it)
+                seen.append({ts.INVITES: "invites", ts.USERS: "account"}.get(b, b))
             real_replace(a, b)
         with mock.patch.object(ts.os, "fsync", fsync), mock.patch.object(ts.os, "replace", replace):
             code = self.make()
@@ -4528,6 +4729,171 @@ class KeptOnServer(unittest.TestCase):
             self.assertFalse(ts.health()["keep_on_server"])
         finally:
             ts.PUBLIC_MODE = False
+
+
+class KeptWithoutYouTube(unittest.TestCase):
+    """#555: a kept video opens with its details and pictures when YouTube no longer has it."""
+    VID = "eeeeeeeeeee"
+
+    def setUp(self):
+        import shutil
+        shutil.rmtree(ts._saved_dir(), ignore_errors=True)
+        self.saved = (ts.eng_api, ts.eng_img, dict(ts.vid_cache))
+        ts.vid_cache.clear()
+        fd, f = tempfile.mkstemp()
+        os.write(fd, b"0123456789")
+        os.close(fd)
+        ts.saved_add(self.VID, f, "mp4", {"title": "Concert", "author": "Band", "authorId": "UC" + "b" * 22, "len": 300})
+        self.gone = False
+        ts.eng_api = lambda path, qs, *a, **k: (404, {"error": "Video unavailable"}) if self.gone else (200, {
+            "videoId": self.VID, "title": "Concert (live)", "author": "Band", "description": "The set list", "lengthSeconds": 300,
+            "adaptiveFormats": [{"url": "https://x"}], "recommendedVideos": [{"videoId": "a"}],
+            "authorThumbnails": [{"url": "https://yt3.ggpht.com/pic=s48", "width": 48}, {"url": "https://yt3.ggpht.com/pic=s176", "width": 176}]})
+        self.asked = []
+
+        def img(path):
+            self.asked.append(path)
+            return (404, "text/plain", b"") if "maxres" in path or self.gone else (200, "image/jpeg", path.encode())
+        ts.eng_img = img
+
+    def tearDown(self):
+        import shutil
+        ts.eng_api, ts.eng_img, cache = self.saved
+        ts.vid_cache.clear()
+        ts.vid_cache.update(cache)
+        shutil.rmtree(ts._saved_dir(), ignore_errors=True)
+
+    def test_it_opens_from_the_kept_copy(self):
+        self.assertTrue(ts.saved_keep_info(self.VID))
+        self.gone = True
+        code, body = ts.vid_fetch("/api/v1/videos/" + self.VID + "?hl=de")
+        d = json.loads(body)
+        self.assertEqual((code, d["title"], d["description"], d["adaptiveFormats"], d["recommendedVideos"]),
+                         (200, "Concert (live)", "The set list", [], []))
+        self.assertEqual(ts.saved_pic(self.VID), ("/vi/%s/hqdefault.jpg" % self.VID).encode())
+        self.assertEqual(ts.saved_pic(self.VID, "ch.jpg"), b"/ggpht/pic=s176")
+        self.assertIn(self.VID, d["authorThumbnails"][0]["url"])
+        self.assertFalse(ts.vid_cache)                    # YouTube is asked again the next time
+        ts.saved_del({"id": self.VID})
+        self.assertEqual(os.listdir(ts._saved_dir()), ["index.json"])
+        self.assertEqual(ts.vid_fetch("/api/v1/videos/" + self.VID)[0], 404)
+
+    def test_one_kept_before_has_its_title_at_least(self):
+        self.gone = True
+        self.assertFalse(ts.saved_keep_info(self.VID))
+        d = json.loads(ts.vid_fetch("/api/v1/videos/" + self.VID)[1])
+        self.assertEqual((d["title"], d["author"], d["lengthSeconds"], d["authorThumbnails"]), ("Concert", "Band", 300, []))
+        self.assertEqual(ts.vid_fetch("/api/v1/videos/fffffffffff")[0], 404)      # not kept: the error, as before
+
+    def test_nothing_on_a_public_instance(self):
+        self.gone, ts.PUBLIC_MODE = True, True
+        try:
+            self.assertEqual(ts.vid_fetch("/api/v1/videos/" + self.VID)[0], 404)
+        finally:
+            ts.PUBLIC_MODE = False
+
+
+class SharedPlaylists(unittest.TestCase):
+    """#668: a playlist other accounts of the server add to; it stays in its owner's library."""
+    V = {"id": "jNQXAC9IVRw", "title": "Me at the zoo"}
+    W = {"id": "dQw4w9WgXcQ", "title": "Song"}
+
+    def setUp(self):
+        self.saved = (ts.ACCOUNTS, ts.GUESTS, ts.PUBLIC_MODE, getattr(ts._req, "user", None), ts.jload(ts.USERS, {}))
+        ts.ACCOUNTS, ts.GUESTS, ts.PUBLIC_MODE = True, False, False
+        ts.jsave(ts.USERS, {"sh_anna": {}, "sh_ben": {}, "sh_eve": {}})
+        self.clean()
+        self.hp = self.post("sh_anna", "pl/new", title="Family", video=self.V)[1]["id"]
+        self.sh = "SH%s-sh_anna" % self.hp[2:]
+
+    def tearDown(self):
+        self.clean()
+        ts.ACCOUNTS, ts.GUESTS, ts.PUBLIC_MODE, ts._req.user, users = self.saved
+        ts.jsave(ts.USERS, users)
+
+    def clean(self):
+        import shutil
+        for u in ("sh_anna", "sh_ben", "sh_eve"):
+            shutil.rmtree(ts._udir(u), ignore_errors=True)
+            os.makedirs(ts._udir(u))
+        if os.path.exists(ts.SHARED):
+            os.remove(ts.SHARED)
+
+    def post(self, me, path, /, **b):
+        ts._req.user = me
+        return ts.ytlib_post("/api/p/yt/" + path, b)
+
+    def lib(self, user):
+        ts._req.user = user
+        return ts.ytlib_get()
+
+    def pl(self, user, pid):
+        ts._req.user = user
+        return ts.ytlib_query("/api/p/yt/pl", {"id": pid})
+
+    def join(self):
+        self.assertEqual(self.post("sh_anna", "pl/invite", id=self.hp, user=" SH_Ben ")[1]["invited"], ["sh_ben"])
+        self.assertEqual(self.post("sh_ben", "pl/join", id=self.sh, on=True)[0], 200)
+
+    def test_only_after_saying_yes(self):
+        self.post("sh_anna", "pl/invite", id=self.hp, user="sh_ben")
+        self.assertEqual(self.lib("sh_ben")["playlistInvites"], [{"id": self.sh, "title": "Family", "owner": "sh_anna"}])
+        self.assertNotIn(self.sh, self.lib("sh_ben")["playlists"])
+        self.assertIn("error", self.pl("sh_ben", self.sh))
+        self.assertEqual(self.post("sh_ben", "list", list=self.sh, video=self.W, on=True)[0], 404)
+        self.post("sh_ben", "pl/join", id=self.sh, on=False)
+        self.assertEqual(self.lib("sh_ben")["playlistInvites"], [])
+        self.assertEqual(self.post("sh_ben", "pl/join", id=self.sh, on=True)[0], 404)     # no invitation any more
+
+    def test_both_add_and_remove(self):
+        self.join()
+        self.assertEqual(self.lib("sh_ben")["playlists"][self.sh]["shared"], {"owner": "sh_anna", "people": 1})
+        code, r = self.post("sh_ben", "list", list=self.sh, video=self.W, on=True)
+        self.assertEqual((code, r["playlist"]["count"]), (200, 2))
+        items = self.pl("sh_anna", self.hp)["items"]
+        self.assertEqual([(x["id"], x.get("by")) for x in items], [(self.V["id"], None), (self.W["id"], "sh_ben")])
+        self.assertEqual(self.pl("sh_ben", self.sh)["members"], ["sh_ben"])
+        self.assertEqual(self.post("sh_ben", "pl/move", id=self.sh, **{"from": 1, "to": 0})[0], 200)
+        self.assertEqual(self.pl("sh_anna", self.hp)["items"][0]["id"], self.W["id"])
+        self.assertEqual(self.post("sh_ben", "list", list=self.sh, video=self.V, on=False)[1]["playlist"]["count"], 1)
+        self.assertEqual(self.lib("sh_anna")["playlists"][self.hp]["count"], 1)
+        self.assertEqual(ts._yt_load("sh_ben")["playlists"], {})              # nothing of it in the other library
+
+    def test_the_owner_decides(self):
+        self.join()
+        for path, b in (("pl/rename", {"title": "Mine"}), ("pl/del", {})):
+            self.assertEqual(self.post("sh_ben", path, id=self.sh, **b)[0], 403)
+        self.assertEqual(self.post("sh_ben", "pl/invite", id=self.sh, user="sh_eve")[0], 404)
+        self.assertEqual(self.post("sh_anna", "pl/invite", id=self.hp, user="nobody_here")[0], 404)
+        self.post("sh_anna", "pl/uninvite", id=self.hp, user="sh_ben")
+        self.assertNotIn(self.sh, self.lib("sh_ben")["playlists"])
+        self.assertEqual(self.post("sh_ben", "list", list=self.sh, video=self.W, on=True)[0], 404)
+
+    def test_others_see_nothing(self):
+        self.join()
+        self.assertEqual((self.lib("sh_eve")["playlists"], self.lib("sh_eve")["playlistInvites"]), ({}, []))
+        self.assertIn("error", self.pl("sh_eve", self.sh))
+        for path, b in (("list", {"list": self.sh, "video": self.W, "on": True}), ("pl/move", {"id": self.sh, "from": 0, "to": 0}),
+                        ("pl/join", {"id": self.sh, "on": True})):
+            self.assertEqual(self.post("sh_eve", path, **b)[0], 404, path)
+        self.assertIn("error", self.pl("sh_eve", self.hp))
+
+    def test_deleted_playlist_and_account(self):
+        self.join()
+        self.post("sh_anna", "pl/del", id=self.hp)
+        self.assertEqual(ts._shared_load(), {})
+        self.assertEqual(self.lib("sh_ben")["playlists"], {})
+        self.hp = self.post("sh_anna", "pl/new", title="Two")[1]["id"]
+        self.sh = "SH%s-sh_anna" % self.hp[2:]
+        self.join()
+        ts.shared_forget("sh_anna")
+        self.assertEqual(ts._shared_load(), {})
+
+    def test_not_without_accounts_or_on_a_public_instance(self):
+        ts.PUBLIC_MODE = True
+        self.assertEqual(self.post("sh_anna", "pl/invite", id=self.hp, user="sh_ben")[0], 403)
+        ts.PUBLIC_MODE, ts.ACCOUNTS = False, False
+        self.assertEqual(self.post(None, "pl/invite", id=self.hp, user="sh_ben")[0], 403)
 
 
 class PublicAccounts(unittest.TestCase):
@@ -5203,6 +5569,16 @@ class PlaylistPages(unittest.TestCase):
 
 class TopicPages(unittest.TestCase):
     """YouTube's topic pages (Music, Live, ...): shelves read from its browse answer."""
+
+    def test_members_only_lockup_is_left_out(self):
+        # a channel page: the "Members only" badge sits in a metadata row of its own (#720)
+        def lockup(style):
+            rows = [{"metadataParts": [{"text": {"content": "1K views"}}, {"text": {"content": "1 day ago"}}]},
+                    {"badges": [{"badgeViewModel": {"badgeText": "x", "badgeStyle": style}}]}]
+            return {"contentId": "a" * 11, "contentType": "LOCKUP_CONTENT_TYPE_VIDEO", "metadata": {"lockupMetadataViewModel": {
+                "title": {"content": "Song"}, "metadata": {"contentMetadataViewModel": {"metadataRows": rows}}}}}
+        self.assertIsNone(ts.topic_item("lockupViewModel", lockup("BADGE_MEMBERS_ONLY")))
+        self.assertEqual(ts.topic_item("lockupViewModel", lockup("BADGE_DEFAULT"))["videoId"], "a" * 11)
 
     def answer(self):
         by = {"runs": [{"text": "Some Channel", "navigationEndpoint": {"browseEndpoint": {"browseId": "UC" + "a" * 22}}}]}
@@ -6139,7 +6515,7 @@ class SharedTls(unittest.TestCase):
             raise OSError("no network here")
         with mock.patch.object(ts.http.client, "HTTPSConnection", Conn), \
                 mock.patch.multiple(ts, _it_idle=ts.queue.LifoQueue(), _gv_idle={}, _IMG_CONNS={},   # none kept yet
-                                    _img_proxied=lambda h: False, PIC=mock.Mock(open=pic)):
+                                    _img_proxied=lambda h: False, PIC=mock.Mock(open=pic), YT=mock.Mock(open=pic)):
             ts._it_conn(2)
             ts._gv_conn("rr1---sn-x.googlevideo.com", 2)
             for fetch in (lambda: ts.GVPool().get("https://rr1---sn-x.googlevideo.com/videoplayback", 2),
@@ -6674,6 +7050,26 @@ class MemoryCaches(unittest.TestCase):
         ts.ch_unkept(lambda: ts.eng_channel_tab(self.UCID, "streams", {}, "en", "US"))()
         self.assertNotIn((self.UCID, "en", "streams"), ts.eng_ch_chips)   # the feed's reads keep nothing
 
+    def test_only_so_many_channel_pages_are_kept(self):
+        ids = ["UC%022d" % i for i in range(ts.CH_KEEP + 5)]
+        for c in ids:
+            ts._ch_browse(c, "en", "US")
+        self.assertEqual(len(ts.eng_ch_cache), ts.CH_KEEP)
+        self.assertEqual(ts._ch_browse(ids[-1], "en", "US"), {"contents": {"page": ids[-1]}})   # the newest, still kept
+        self.assertEqual(self.calls, len(ids))
+
+    def test_videos_are_kept_up_to_a_size(self):
+        keep, ts.VID_KEEP_MB = ts.VID_KEEP_MB, 1
+        try:
+            for i in range(5):
+                ts.vid_store("/api/v1/videos/x?%d" % i, 200, ts.json.dumps({"videoId": "x", "pad": "a" * 400000}).encode())
+        finally:
+            ts.VID_KEEP_MB = keep
+        self.assertEqual([k[-1] for k in ts.vid_cache], ["3", "4"])
+
+    def test_the_memory_line_names_every_store(self):
+        self.assertIn("channels 0", ts.mem_line())
+
     def test_feed_jobs_are_marked(self):
         self.assertEqual(ts.yt_feed_one.__name__, "yt_feed_one")
         for fn in (ts.yt_feed_one, ts.yt_fill_thumbs):
@@ -7189,6 +7585,48 @@ class ImageCache(unittest.TestCase):
         self.assertEqual(ts.eng_img("/vi/bbbbbbbbbbb/mqdefault.jpg")[0], 404)
         self.assertEqual(ts.eng_img("/vi/bbbbbbbbbbb/mqdefault.jpg")[0], 404)
         self.assertEqual(len(calls), 2)
+
+    def test_through_the_proxy_where_the_picture_servers_cant_be_reached(self):
+        # #684: a server that reaches YouTube only through HT_YT_PROXY showed no channel pictures (502)
+        from unittest import mock
+        url, asked = "https://yt3.ggpht.com/a", []
+
+        class Way:
+            def __init__(self, name, fails=None):
+                self.name, self.fails = name, fails
+
+            def open(self, req, timeout=None):
+                asked.append(self.name)
+                if self.fails:
+                    raise self.fails
+                return mock.Mock(headers={"Content-Type": "image/webp"}, read=lambda: b"img")
+
+        class Conn:
+            def __init__(self, *a, **k):
+                pass
+
+            def request(self, *a, **k):
+                asked.append("connection")
+                raise OSError("no route")
+
+            def close(self):
+                pass
+
+        def run(proxy, pic):
+            return mock.patch.multiple(ts, YT_PROXY=proxy, YT=Way("proxy"), PIC=Way("direct", pic), _IMG_CONNS={},
+                                       _IMG_NO_WAY={}, _img_proxied=lambda h: False)
+        with mock.patch.object(ts.http.client, "HTTPSConnection", Conn):
+            with run("127.0.0.1:40000", OSError("no route")):
+                self.assertEqual(ts._img_fetch_ka(url), (200, "image/webp", b"img"))
+                self.assertEqual(ts._img_fetch_ka(url), (200, "image/webp", b"img"))
+                # the second picture doesn't wait for a direct connection again
+                self.assertEqual(asked, ["connection", "direct", "proxy", "proxy"])
+            del asked[:]
+            with run("", OSError("no route")):               # none set: as before
+                self.assertRaises(OSError, ts._img_fetch_ka, url)
+            with run("127.0.0.1:40000", ts.urllib.error.HTTPError(url, 404, "gone", {}, None)):
+                self.assertRaises(ts.urllib.error.HTTPError, ts._img_fetch_ka, url)
+            self.assertNotIn("proxy", asked)
 
     def test_byte_budget_evicts_oldest(self):
         ts._IMG_CACHE_MAX_BYTES = 10
@@ -8458,6 +8896,78 @@ class StreamWorkers(unittest.TestCase):
         self.assertEqual([ts.region_of_country(c) for c in ("US", "BR", "DE", "SA", "ZA", "KR", "AU", "")],
                          ["na", "na", "eu", "eu", "eu", "as", "as", "as"])
 
+    def test_full_box_sends_new_viewers_on(self):
+        self.main({"kb1": "https://b/w1", "kb2": "https://b/w2", "kr1": "https://r/w1", "de1": "https://d/w1"})
+        ts.WORKER_ROUTES = ts._routes_parse("as=kb*,kr*,de*,self")
+        ts.LOCAL_WORKERS = ("kr",)
+        self.addCleanup(ts.worker_load.clear)
+        self.addCleanup(ts._groups_full.clear)
+        who = lambda: ts.worker_for("1.2.3.4")[:2]
+        self.assertEqual(who(), "kb")                         # nothing known: room
+        ts.worker_load.update(kb1=80, kb2=78, kr1=20)
+        self.assertEqual(who(), "kr")
+        ts.worker_load.update(kr1=90)
+        self.assertEqual(who(), "de")                         # both near ones full: the distant one
+        ts.worker_load.update(kb1=60, kb2=60)
+        self.assertEqual(who(), "de")                         # not back at once
+        ts.worker_load.update(kb1=40, kb2=40)
+        self.assertEqual(who(), "kb")
+        ts.worker_load.update(kb1=99, kb2=99, de1=99)
+        self.assertEqual(who(), "kb")                         # all full: as before
+        ts.worker_load.update(de1=5)
+        ts.worker_up["de1"] = False
+        self.assertEqual(who(), "kb")                         # the one with room is down: a full one, not nobody
+
+    def test_viewer_picks_a_place(self):
+        self.main({"kb1": "https://b/w1", "de1": "https://d/w1"})
+        self.assertEqual(ts.stream_choices(), ["as", "eu"])           # the Americas' first is Europe's: no third choice
+        ts.WORKER_ROUTES = ts._routes_parse("na=ca*,de*;eu=de*,kb*;as=kb*,de*,self")
+        self.assertEqual(ts.stream_choices(), ["as", "eu"])
+        self.assertEqual(ts.worker_for("1.2.3.4"), "kb1")
+        self.assertEqual(ts.worker_for("1.2.3.4", "eu"), "de1")
+        self.assertEqual(ts.worker_for("85.1.2.3", "as"), "kb1")
+        self.assertEqual(ts.worker_for("1.2.3.4", "xx"), "kb1")       # anything else: as if nothing was picked
+        ts.worker_up["de1"] = False
+        self.assertEqual(ts.worker_for("1.2.3.4", "eu"), "kb1")       # down: the next, not nobody
+        self.assertEqual(ts.health()["stream_servers"], ["as", "eu"])
+        ts.WORKER_ROUTES = ts._routes_parse("na=de*;eu=de*;as=de*")
+        self.assertEqual(ts.stream_choices(), [])                     # one place only: nothing to pick
+
+    def test_loop_asks_every_worker(self):
+        self.main({"kb1": "https://b/w1", "kb2": "https://b/w2", "de1": "https://d/w1"})
+        saved = ts._worker_ping, ts.geo_refresh, ts.time.sleep
+        asked = []
+
+        class Done(Exception):
+            pass
+
+        def stop(s):
+            raise Done
+        try:
+            ts._worker_ping, ts.geo_refresh, ts.time.sleep = asked.append, lambda: None, stop
+            with self.assertRaises(Done):
+                ts.workers_loop()
+        finally:
+            ts._worker_ping, ts.geo_refresh, ts.time.sleep = saved
+        self.assertEqual(sorted(asked), ["de1", "kb1", "kb2"])
+
+    def test_cpu_load(self):
+        self.addCleanup(ts._cpu_last.update, dict(ts._cpu_last))
+        ts._cpu_last.update(t=0.0, busy=0, all=0, pct=None)
+        self.assertIsNone(ts.cpu_load("cpu  100 0 100 800 0 0 0 0 0 0"))
+        self.assertEqual(ts.cpu_load("cpu  160 0 110 830 0 0 0 0 0 0"), 70)
+
+    def test_routes_in_the_list_file(self):
+        self.main({})
+        ts.WORKERS_FILE = os.path.join(STATE, "workers-routes.txt")
+        self.addCleanup(setattr, ts, "_file_routes", "")
+        with open(ts.WORKERS_FILE, "w") as fh:
+            fh.write("routes as=kb*,de*,self   # Asia\nkb1=https://b/w1\nde1=https://d/w1\n")
+        ts._workers_seen = None
+        ts.workers_reload()
+        self.assertEqual(sorted(ts.WORKERS), ["de1", "kb1"])
+        self.assertEqual(ts.WORKER_ROUTES, {"as": [["kb1"], ["de1"], ["self"]]})
+
     def test_worker_list_file_is_read_again_when_it_changes(self):
         self.main({"kr1": "https://m.example/w1"})
         path = os.path.join(STATE, "workers-test.txt")
@@ -8700,6 +9210,63 @@ class StreamWorkers(unittest.TestCase):
         get = self.serve()
         self.assertEqual(get("/companion/videoplayback?a=1&host=r.googlevideo.com")[0], 503)
         self.assertEqual(get("/api/v1/videos/abcdefghijk", ip="1.2.3.4")[0], 503)
+
+
+class RefusedAddress(unittest.TestCase):
+    """YouTube answering 403 to every client is about the address: a new one, then the video again"""
+
+    def setUp(self):
+        self.saved = ts.it_call, ts.warp_rotate, ts.eng_reroll, ts.WARP_ROTATE, ts.YT_PROXY
+        self.rotated, self.rerolled = [], []
+        ts.warp_rotate = lambda why, t, gap=0: (self.rotated.append(why), True)[1]
+        ts.eng_reroll = lambda: (self.rerolled.append(1), True)[1]
+        ts.WARP_ROTATE, ts.YT_PROXY = True, "127.0.0.1:1"
+
+    def tearDown(self):
+        ts.it_call, ts.warp_rotate, ts.eng_reroll, ts.WARP_ROTATE, ts.YT_PROXY = self.saved
+
+    def answer(self, *a, **k):
+        if not self.rotated:
+            raise ts.EngError("YouTube answered 403", 502, refused=True)
+        return {"playabilityStatus": {"status": "OK"}, "streamingData": {"adaptiveFormats": [{"url": "https://x/"}]}}
+
+    def test_every_client_refused_gets_a_new_address(self):
+        ts.it_call = self.answer
+        d, client = ts._eng_player("dQw4w9WgXcQ", 3)
+        self.assertTrue(client)
+        self.assertEqual((self.rotated, self.rerolled), (["player refused"], []))
+
+    def test_other_errors_keep_the_address(self):
+        def fail(*a, **k):
+            raise ts.EngError("YouTube is busy", 502)
+        ts.it_call = fail
+        self.assertIsNone(ts._eng_player("dQw4w9WgXcQ", 3)[1])
+        self.assertEqual(self.rotated, [])
+
+    def test_checked_at_the_start(self):
+        ts.it_call = self.answer
+        ts.warp_settle()
+        self.assertEqual(self.rotated, ["refused at the start"])
+        ts.warp_settle()
+        self.assertEqual(len(self.rotated), 1)
+
+
+class MoreWorkers(unittest.TestCase):
+    """deploy/more-workers.py: many workers on one box, two of them making the tokens"""
+
+    def test_two_make_tokens_the_rest_borrow(self):
+        import importlib.util
+        f = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "deploy", "more-workers.py")
+        spec = importlib.util.spec_from_file_location("more_workers", f)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        y = m.compose(30)
+        self.assertEqual(y.count("HT_SABR_SHARE"), 2)
+        self.assertEqual(y.count("HT_SABR_MINTER"), 28)
+        self.assertEqual(y.count("HT_SABR_MINTER: http://w1:3034,http://w2:3034"), 14)
+        self.assertIn("HT_WORKER_URL: https://${TUBEHAUS_WORKER_SITE}/w30\n", y)
+        self.assertNotIn("../server", y)
+        self.assertEqual(m.compose(30, True).count("../server"), 30)
 
 
 if __name__ == "__main__":

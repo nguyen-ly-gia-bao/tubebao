@@ -412,9 +412,12 @@ function chAvatar(v) {
   const s = v.authorThumb || ((_a = state.lib.subs[v.authorId]) == null ? void 0 : _a.thumb) || knownAvatar(v.authorId);
   return s;
 }
+function videoVisible(v, onChannelPage = false) {
+  if (!(v == null ? void 0 : v.id) || state.hidden.has(v.id) || v.short && (settings.calm || settings.hideShorts)) return false;
+  return onChannelPage || !v.authorId || !state.blockedCh[v.authorId];
+}
 function card(v, kind = "grid", extra = "") {
-  if (!v || !v.id || state.hidden.has(v.id) || v.short && (settings.calm || settings.hideShorts)) return "";
-  if (v.authorId && state.blockedCh[v.authorId] && state.route !== "channel") return "";
+  if (!videoVisible(v, state.route === "channel")) return "";
   const href = v.short ? `/shorts/${v.id}` : `/watch?v=${v.id}${extra}`;
   const by = v.authorId ? `<a href="/channel/${esc(v.authorId)}" data-nav class="by" dir="auto">${esc(v.author)}${v.verified ? icon("verified", "vf") : ""}</a>` : `<span class="by" dir="auto">${esc(v.author)}</span>`;
   const more = `<button class="dots" data-menu="${esc(v.id)}" aria-label="${$t("작업 메뉴")}">${icon("more")}</button>`;
@@ -605,7 +608,7 @@ function videoMenu(anchor, v, ctx = {}) {
     v.authorId && !state.lib.subs[v.authorId] ? mi("block", "close", $t("채널 추천 안함")) : ""
   ].join("");
   const seq = popup(anchor, items, async (a) => {
-    var _a2, _b2, _c;
+    var _a2, _b2, _c, _d;
     if (a === "queue") queue.add(v);
     if (a === "next") queue.next(v);
     if (a === "watched") await setWatched(v, !watched);
@@ -625,6 +628,7 @@ function videoMenu(anchor, v, ctx = {}) {
     }
     if (a === "block") {
       blockChannel(v.authorId, v.author);
+      (_b2 = ctx.onBlock) == null ? void 0 : _b2.call(ctx, v.authorId);
       document.querySelectorAll(".card[data-vid]").forEach((c) => {
         if (c.querySelector(`a.by[href="/channel/${CSS.escape(v.authorId)}"]`)) c.remove();
       });
@@ -637,12 +641,12 @@ function videoMenu(anchor, v, ctx = {}) {
       await lib("hist/del", { method: "POST", body: { id: v.id } }).catch(() => {
       });
       clearWatchedCache(v.id);
-      (_b2 = anchor.closest(".card")) == null ? void 0 : _b2.remove();
+      (_c = anchor.closest(".card")) == null ? void 0 : _c.remove();
       toast($t("시청 기록에서 삭제됨"));
     }
     if (a === "unpl") {
       await setList(ctx.pl, v, false);
-      (_c = anchor.closest(".card")) == null ? void 0 : _c.remove();
+      (_d = anchor.closest(".card")) == null ? void 0 : _d.remove();
     }
   });
   if (!v.live && !hasPos(v.id)) {
@@ -962,6 +966,7 @@ function keysDialog() {
     [", / .", $t("(일시중지 중) 한 프레임 뒤 / 앞")],
     ["< / >", $t("재생 속도 느리게 / 빠르게")],
     ["Shift + N / P", $t("다음 / 이전 동영상")],
+    [`${/Mac/.test(navigator.platform) ? "⌥" : "Ctrl"} + → / ←`, $t("다음 / 이전 챕터")],
     ["Home / End", $t("처음 / 끝으로")],
     ["/", $t("검색창으로")],
     ["?", $t("이 단축키 목록")]
@@ -1193,6 +1198,7 @@ function initCardHover() {
 }
 export {
   applyPosFetched,
+  atrack,
   avatar,
   blockChannel,
   card,
@@ -1251,5 +1257,6 @@ export {
   topBar,
   videoInfo,
   videoInfoFast,
-  videoMenu
+  videoMenu,
+  videoVisible
 };
