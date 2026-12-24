@@ -166,7 +166,7 @@ class H(BaseHTTPRequestHandler):
         # guests use what a public instance's visitors use (the library itself is in their browser)
         if GUESTS and _only(p, "/api/p/yt/") and not public_blocked(self.command, p):
             return False
-        self.send(401, {"error": "Please sign in"})
+        H.ask_sign_in(self)
         return True
 
     def top_page(self):
@@ -174,6 +174,14 @@ class H(BaseHTTPRequestHandler):
         mode = (self.headers.get("Sec-Fetch-Mode") or "navigate").lower()
         dest = (self.headers.get("Sec-Fetch-Dest") or "document").lower()
         return mode == "navigate" and dest == "document"
+
+    def link_preview(self, p):
+        """a shared link's title and picture for Discord, Telegram, ... which can't sign in or run the app"""
+        q = self.qs()
+        vid = q.get("v", "") if p == "/watch" else p.split("/")[2]
+        vid = vid if re.fullmatch(r"[\w-]{11}", vid) else ""
+        return self.send_page(preview_page(vid, preview_info(vid) if vid and LINK_PREVIEWS and rate_ok(self.client_ip()) else None,
+                                           PUBLIC + ("/watch?v=" if p == "/watch" else "/shorts/") + vid))
 
     def app_page(self):
         """the app's sign-in page: who, which app, Allow (signing in first when nobody is)"""
@@ -274,8 +282,16 @@ class H(BaseHTTPRequestHandler):
         if not hasattr(self, "_basic"):           # asked several times a request: one try against the limit
             # the generation read before the password is checked: a change in between makes it old, never new
             self._basic_gen = str((jload(USERS, {}).get(user.strip().lower()) or {}).get("gen", 1))
-            self._basic = basic_account(user, pw, self.client_ip())
+            got = basic_account(user, pw, self.client_ip())
+            self._held_off = got == ""
+            self._basic = got or None
         return self._basic
+
+    def ask_sign_in(self):
+        """401, or 429 when the app's password wasn't even looked at: "wrong password" would be untrue then"""
+        if getattr(self, "_held_off", False):
+            return self.send(429, {"error": "Too many attempts. Please wait a few minutes"})
+        return self.send(401, {"error": "Please sign in"})
 
     def send_cookie(self, code, obj, value, max_age, also=()):
         # session tokens are user.expiry.generation.hex-signature; anything else is never sent
@@ -296,6 +312,7 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.__dict__.pop("_basic", None)
+        self.__dict__.pop("_held_off", None)
         _req.user = self.cookie_user() if ACCOUNTS else None
         _req.gen = self._gen if _req.user else None
         p = self.path.split("?")[0].rstrip("/")
@@ -310,7 +327,7 @@ class H(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
-            return self.send(401, {"error": "Please sign in"})
+            return self.ask_sign_in()
         # single sign-on: before the other-site check, since the provider's page sends the browser back here
         if OIDC and (p.endswith("/api/p/auth/oidc") or p.endswith("/api/p/auth/oidc/callback")):
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
@@ -324,7 +341,8 @@ class H(BaseHTTPRequestHandler):
                         link = _req.user
                         if not link:
                             raise ValueError("sign in first to link single sign-on")
-                    to, started = oidc_start((q.get("r") or ["/"])[0], link, (q.get("invite") or [""])[0])
+                    to, started = oidc_start((q.get("r") or ["/"])[0], link, (q.get("invite") or [""])[0],
+                                              self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or "")
                 else:
                     user, gen, to = oidc_finish(q, self.cookie_value(OIDC_COOKIE))
                     cookie = session_make(user, gen)
@@ -359,6 +377,9 @@ class H(BaseHTTPRequestHandler):
             return self.app_page()
         if ACCOUNTS and p == "/activate":           # the address on a TV's sign-in code: allowing it (signin_codes)
             return code_activate(self)
+        # Caddy sends only the link readers of chat apps here for these two; a browser gets the app
+        if p == "/watch" or p.startswith("/shorts/"):
+            return self.link_preview(p)
         if self.cross_site(p) or self.needs_sign_in(p):
             return
         if ACCOUNTS and p.endswith("/api/p/auth/app/poll"):
@@ -383,6 +404,11 @@ class H(BaseHTTPRequestHandler):
             if acc != "ok":
                 return self.send(429 if acc == "busy" else 403, {"error": "Only the server's owner can change its settings", "need": acc})
             return self.send(200, settings_view())
+        if p.endswith("/api/p/server/users"):
+            acc = settings_access(_req.user, self.admin_password(), self.client_ip())
+            if acc != "ok" or not ACCOUNTS:
+                return self.send(429 if acc == "busy" else 403, {"error": "Only the server's owner can change its settings", "need": acc})
+            return self.send(200, users_view())
         if self.over_limit(p):
             return
         if p.endswith("/api/p/admin/stats"):
@@ -418,6 +444,9 @@ class H(BaseHTTPRequestHandler):
                 return self.send(400 if d.get("error") else 200, d)
         if p.endswith("/yt/saved"):
             return self.send(200, saved_list())
+        if p.endswith("/yt/saved/avatar"):
+            pic = saved_pic(self.qs().get("id", ""), "ch.jpg")
+            return self.picture(200 if pic else 404, "image/jpeg", pic or b"")
         if p.endswith("/yt/saved/file"):
             got = saved_file(self.qs().get("id", ""))
             if not got:
@@ -580,6 +609,7 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.__dict__.pop("_basic", None)
+        self.__dict__.pop("_held_off", None)
         _req.user = self.cookie_user() if ACCOUNTS else None
         _req.gen = self._gen if _req.user else None    # what an Allow checks again once the body is in (signin_codes)
         p = self.path.split("?")[0].rstrip("/")
@@ -615,6 +645,11 @@ class H(BaseHTTPRequestHandler):
             code, d = settings_save(body)
             cookie = d.pop("cookie", None)
             return self.send_cookie(code, d, cookie, SESSION_DAYS * 86400) if cookie else self.send(code, d)
+        if p.endswith("/api/p/server/users"):
+            acc = settings_access(_req.user, self.admin_password(), self.client_ip())
+            if acc != "ok" or not ACCOUNTS:
+                return self.send(429 if acc == "busy" else 403, {"error": "Only the server's owner can change its settings", "need": acc})
+            return self.send(*users_act(body))
         if p.endswith("/api/p/server/invites") or p.endswith("/api/p/server/invites/revoke"):
             acc = settings_access(_req.user, self.admin_password(), self.client_ip())
             if acc != "ok":
@@ -920,6 +955,13 @@ class H(BaseHTTPRequestHandler):
     def image(self):
         # /vi/<id>/<name>.jpg, /ggpht/..., /sb/i/...: pictures from YouTube's servers, so the viewer's browser talks only to this one
         code, ctype, body = eng_img(self.path)
+        m = re.match(r"/(?:vi|vi_webp)/([\w-]{11})/", self.path) if code != 200 else None
+        own = saved_pic(m.group(1)) if m else None         # a video kept on this server that YouTube deleted (#555)
+        if own:
+            code, ctype, body = 200, "image/jpeg", own
+        self.picture(code, ctype, body)
+
+    def picture(self, code, ctype, body):
         ctype = _IMG_TYPES.get((ctype or "").split(";")[0].strip().lower(), "application/octet-stream")   # a known picture type, never YouTube's header text
         self.send_response(code)
         self.send_header("Content-Type", ctype)
