@@ -1,6 +1,7 @@
 // Watch page, Shorts, mini player
 import { $, $$, el, esc, icon, api, lib, settings, toast, fmtTime, fmtViews, fmtCount, ago, epoch, exactTime, thumb, normVideo, metaOf, pickThumb, fmtSubs, safeHtml, linkify, parseT, copy, PUBLIC, siteName, incognito } from "./util.js";
-import { videoInfo, videoInfoFast, prefetch, player, state, card, norm, remember, known, fillProgress, infinite, avatar, subBtn, navigate, videoMenu, shareDialog, saveDialog, downloadDialog, keysDialog, setList, inList, queue, setPosCache, hasPos, ensurePos, posToken, applyPosFetched, getPos, isWatched, setWatched, onWatchedChange, pageCleanup, popup, closePopup, syncWatchedMenuItem, mi } from "./core.js";
+import { matchesLanguage } from "./recommendation-language.js";
+import { atrack, videoInfo, videoInfoFast, prefetch, player, state, card, videoVisible, norm, remember, known, fillProgress, infinite, avatar, subBtn, navigate, videoMenu, shareDialog, saveDialog, downloadDialog, keysDialog, setList, inList, queue, setPosCache, hasPos, ensurePos, posToken, applyPosFetched, getPos, isWatched, setWatched, onWatchedChange, pageCleanup, popup, closePopup, syncWatchedMenuItem, mi } from "./core.js";
 import { loadPlaylist, plFill, plTotal } from "./pages.js";
 import { capText } from "./player.js";
 import { $t, LANG, LOCALE, REGION } from "./i18n.js";
@@ -117,9 +118,37 @@ function nextItem() {
     if (i + 1 < q.length) return { v: normVideo(q[i + 1]), href: `/watch?v=${q[i + 1].id}&list=QUEUE&index=${i + 2}` };
   }
   if (settings.calm) return null;   // calm mode: nothing queues itself up after a video
-  const v = W.related.find((r) => !r.live && !W.watchedSession.has(r.id) && r.id !== W.id) || W.related[0];
+  // Settings can change while this video is in the mini player.
+  let v = null;
+  for (const candidate of W.related) {
+    if (!videoVisible(candidate) || !matchesLanguage(candidate, settings)) continue;
+    if (!v) v = candidate;   // fallback if every match is live or already watched
+    if (!candidate.live && !W.watchedSession.has(candidate.id) && candidate.id !== W.id) {
+      v = candidate;
+      break;
+    }
+  }
   return v ? { v, href: `/watch?v=${v.id}` } : null;
 }
+
+function refreshRecommendationNext() {
+  if (!W.info || player.mode === "shorts" || W.pl || W.plWait) return;
+  const next = nextItem()?.v || null;
+  if (player.next?.id === next?.id) return;
+  setNext(next);
+}
+
+function setNext(next) {
+  player.updateEndCard(settings.autoplay ? next : null);
+  player.next = next;
+  player.setIcons();
+  player.mediaSession();
+  if (player.mode === "mini") syncMiniBtns();
+}
+addEventListener("settings", ({ detail }) => {
+  if (detail === "recLanguages" || detail === "hideUnknownLanguage") refreshRecommendationNext();
+});
+
 function prevItem() {
   if (W.pl && W.plIndex > 0 && !W.plWait) { const i = W.plIndex - 1; return `/watch?v=${W.pl.videos[i].id}&list=${encodeURIComponent(W.pl.id)}&index=${i + 1}`; }
   return null;
@@ -145,7 +174,8 @@ player.on.ended = () => {
   const inList = !!W.pl || (queue.get().length && queue.get().some((x) => x.id === W.id));
   if (inList) return goWatch(n.href);               // in a playlist: just the next item
   if (!settings.autoplay) return;
-  player.showEnd(n.v, 8, () => goWatch(n.href));
+  // A video or channel can be hidden during the countdown. Select again before playing.
+  player.showEnd(n.v, 8, player.on.next);
 };
 player.on.reload = async (id, t) => {
   if (!id) return;
@@ -192,9 +222,29 @@ function vote(v, list) {
 // the bar's buttons show W.vote, so they vote for W.v (the player may still be loading it)
 player.on.vote = (list) => { if (W.v && player.mode !== "shorts") vote(W.v, list); };
 function goWatch(href) {
-  if (state.route === "watch") navigate(href, { replace: false });
-  else if (player.mode === "mini") { navigate(href); }
-  else navigate(href);
+  if (state.route !== "watch" && playMini(href)) return;   // next, previous and the end stay in the mini player (#688)
+  navigate(href);
+}
+
+// a video started in the mini player, the page under it left as it is: the watch page's own loading, drawn on a page
+// nobody sees. False when there is no mini player, or it has that video already (then it opens as usual)
+let miniSeq = 0;
+export function playMini(href) {
+  const id = new URL(href, location.origin).searchParams.get("v");
+  if (player.mode !== "mini" || !W.id || !id || id === W.id) return false;
+  const n = ++miniSeq;
+  const m = mini(), v = known.get(id);
+  m.querySelector(".mp-t").textContent = v?.title || "";
+  m.querySelector(".mp-a").textContent = v?.author || "";
+  watch(el("<div></div>"), null, () => n === miniSeq && player.mode === "mini" && W.id === id, href)
+    .catch((e) => console.error(e));
+  return true;
+}
+function miniText() {
+  const m = mini();
+  m.querySelector(".mp-t").textContent = W.info?.title || "";
+  m.querySelector(".mp-a").textContent = W.pl ? plLine(W.pl) : W.info?.author || "";
+  syncMiniBtns();
 }
 
 // ---------------------------------------------------------------- mini player
@@ -206,11 +256,9 @@ export function dockMini() {
   player.root.classList.add("mini");
   player.root.classList.remove("theater");
   m.querySelector(".mp-video").append(player.root);
-  m.querySelector(".mp-t").textContent = W.info?.title || "";
-  m.querySelector(".mp-a").textContent = W.pl ? plLine(W.pl) : W.info?.author || "";
+  miniText();
   m.classList.add("show");
   player.setIcons();
-  syncMiniBtns();
 }
 function syncMiniBtns() {
   const m = mini();
@@ -243,7 +291,10 @@ export function initMini() {
   m.querySelector(".mp-close").onclick = () => stopPlayer();
   m.querySelector(".mp-exp").onclick = () => expandMini();
   m.querySelector(".mp-info").onclick = () => expandMini();
-  m.querySelector(".mp-video").addEventListener("click", (e) => { if (!e.target.closest(".ytp-bottom,.ytp-unmute")) expandMini(); }, true);
+  m.querySelector(".mp-video").addEventListener("click", (e) => { if (e.target.closest(".ytp-bottom,.ytp-unmute,.ytp-skipbtn")) return;
+    e.stopPropagation();   // only this: the click went on to the player, by then the watch page's, and paused it (#688)
+    expandMini();
+  }, true);
 }
 
 // ---------------------------------------------------------------- watch page
@@ -262,16 +313,19 @@ function layoutWatch() {
 }
 addEventListener("resize", () => { if (state.route === "watch") layoutWatch(); });
 
-export async function watch(page, m, alive) {
-  const sp = new URLSearchParams(location.search);
+// inMini: the address of a video to start in the mini player instead (playMini)
+export async function watch(page, m, alive, inMini) {
+  const sp = new URLSearchParams(typeof inMini === "string" ? new URL(inMini, location.origin).search : location.search);
   const id = sp.get("v");
   if (!id || !/^[\w-]{11}$/.test(id)) return navigate("/", { replace: true });
   const listId = sp.get("list");
   const index = Math.max(1, +sp.get("index") || 1) - 1;
   const seed = sp.has("index") ? "" : id;     // a mix opened from its first video (the related list's links)
   const tParam = sp.get("t") ? parseT(sp.get("t").replace(/s$/, "")) : null;
-  mini().classList.remove("show");
-  player.root.classList.remove("mini", "shorts");
+  if (!inMini) {
+    mini().classList.remove("show");
+    player.root.classList.remove("mini", "shorts");
+  }
   player.video.loop = false;
 
   page.innerHTML = `<div class="watch">
@@ -284,8 +338,10 @@ export async function watch(page, m, alive) {
       </div>
       <div class="w-secondary"><div class="w-chat"></div><div class="w-panel"></div><div class="w-plpanel"></div><div class="w-related"></div></div>
     </div></div>`;
-  layoutWatch();
-  player.ambientTo($("#ambient", page));
+  if (!inMini) {
+    layoutWatch();
+    player.ambientTo($("#ambient", page));
+  }
 
   // the same video is already playing (back from the mini player): do not reload it
   const same = W.id === id && player.info?.videoId === id;
@@ -309,7 +365,7 @@ export async function watch(page, m, alive) {
     }
     catch (e) {
       if (!alive()) return;
-      W.id = null;
+      if (!inMini) W.id = null;   // (the mini player keeps it: a click opens the page, which says why)
       player.stop();
       // not started yet (upcoming live / premiere): Invidious says "This live event will begin in 7 hours."
       const up = /(?:begin|premieres?) in (\d+) (minute|hour|day)/i.exec(e.message || "");
@@ -329,7 +385,7 @@ export async function watch(page, m, alive) {
         const i = (at >= 0 ? at : index) + 1;
         if (pl && i < pl.videos.length) {
           const href = `/watch?v=${pl.videos[i].id}&list=${encodeURIComponent(pl.id)}&index=${i + 1}`;
-          const timer = setTimeout(() => { if (alive() && location.search.includes(`v=${id}`)) goWatch(href); }, 4000);
+          const timer = setTimeout(() => { if (alive() && (inMini || location.search.includes(`v=${id}`))) goWatch(href); }, 4000);
           player.showErr(`${msg} · ${$t("다음 영상으로 넘어가요")}`, $t("다음 영상"), () => { clearTimeout(timer); goWatch(href); });
           return;
         }
@@ -339,7 +395,7 @@ export async function watch(page, m, alive) {
         player.showErr(msg, $t("YouTube에서 보기"), () => window.open(`https://www.youtube.com/watch?v=${id}`, "_blank", "noopener"));
         return;
       }
-      player.showErr(msg, $t("다시 시도"), () => navigate(location.pathname + location.search, { replace: true }));
+      player.showErr(msg, $t("다시 시도"), () => (inMini ? navigate(inMini) : navigate(location.pathname + location.search, { replace: true })));
       return;
     }
     if (!alive()) return;
@@ -351,7 +407,7 @@ export async function watch(page, m, alive) {
   W.v.authorThumb = pickThumb(info.authorThumbnails, 88);
   W.related = norm(info.recommendedVideos || []);
   W.lists = info.recommendedLists || []; W.relMore = info.relatedContinuation;
-  document.title = info.title + " - " + siteName();
+  if (!inMini) document.title = info.title + " - " + siteName();
 
   // playlist context
   W.pl = null; W.plWait = false; W.plSeq++;
@@ -389,8 +445,8 @@ export async function watch(page, m, alive) {
         const nx = player.next;
         if (waited && nx) setTimeout(() => prefetch(nx.id), 5000);
         if (player.info?.videoId === id) player.mediaSession();
-        if (alive() && !document.documentElement.classList.contains("tv")) renderPlaylistPanel(page);   // none on a TV (below)
-        else if (!alive() && player.mode === "mini") { mini().querySelector(".mp-a").textContent = plLine(pl); syncMiniBtns(); }
+        if (alive() && !inMini && !document.documentElement.classList.contains("tv")) renderPlaylistPanel(page);   // none on a TV (below)
+        else if ((inMini || !alive()) && player.mode === "mini") { mini().querySelector(".mp-a").textContent = plLine(pl); syncMiniBtns(); }
       });
     }
   }
@@ -428,7 +484,8 @@ export async function watch(page, m, alive) {
     W.info = f;
     W.related = norm(f.recommendedVideos || []);
     W.lists = f.recommendedLists || []; W.relMore = f.relatedContinuation;
-    if (!alive()) return;
+    if (inMini && player.mode === "mini") { player.next = nextItem()?.v || null; player.setIcons(); miniText(); }
+    if (!alive() || inMini) return;
     // the quick answer can come before the watch page, with the title the video was uploaded with; the full one has
     // it in the app's language (#384)
     if (f.title && f.title !== info.title) {
@@ -456,6 +513,12 @@ export async function watch(page, m, alive) {
   info = W.info || info;   // the full answer, when it came during the waits above
   W.vote = libVote(id);
   player.setVote(W.vote);
+  if (inMini) {
+    miniText();
+    const nx = nextItem();
+    if (nx) setTimeout(() => prefetch(nx.v.id), 5000);
+    return;
+  }
   // TVs show only the full-page player, so skip description, related videos and comments (less work for a weak TV)
   if (document.documentElement.classList.contains("tv")) {
     const nx = nextItem();
@@ -609,37 +672,65 @@ function renderInfo(page, info) {
 function renderRelated(page) {
   const box = $(".w-related", page);
   if (settings.calm) { box.innerHTML = ""; return; }
-  const chips = [...new Set([$t("전체"), W.info.author, $t("관련 콘텐츠")])];
+  const seen = new Set();
+  const first = relatedCards(W.related, W.lists, seen);
+  W.related = first.candidates;
+  let visible = first.count;
   box.innerHTML = `<div class="rel-auto"><b>${$t("다음 동영상")}</b><label class="autosw">${$t("자동재생")} <input type="checkbox" class="sw" ${settings.autoplay ? "checked" : ""}></label></div>` +
-    relatedCards(W.related, W.lists);
+    first.html;
   box.querySelector(".autosw input").onchange = (e) => { settings.autoplay = e.target.checked; player.setIcons(); };
   fillProgress(box);
-  // the next pages as the list scrolls into view (most mixes and playlists come there); autoplay keeps to the first
+  // Fill a sparse first page even when playlists keep the sentinel below the fold.
   const seq = ++W.relSeq, id = W.id;
-  let tok = W.relMore;
+  let tok = W.relMore, sparse = 0;
   box.parentElement.querySelectorAll(":scope > .sentinel").forEach((s) => s.remove());
-  if (tok) infinite(box, async () => {
-    if (seq !== W.relSeq) return false;
+  if (!tok) return;
+  const current = () => seq === W.relSeq && id === W.id && box.isConnected;
+  const load = async () => {
+    if (!current()) return false;
     const r = await api(`/api/v1/videos/${id}/related?continuation=${encodeURIComponent(tok)}`, { ttl: 600000 });
-    if (seq !== W.relSeq) return false;
-    const seen = new Set($$("[data-vid], [data-list]", box).map((x) => x.dataset.vid || x.dataset.list));
-    box.insertAdjacentHTML("beforeend", relatedCards(norm(r.recommendedVideos || []), r.recommendedLists || [], seen));
+    if (!current()) return false;
+    const batch = relatedCards(norm(r.recommendedVideos || []), r.recommendedLists || [], seen);
+    // Keep each video once, including languages that may be enabled later in the mini player.
+    W.related.push(...batch.candidates);
+    box.insertAdjacentHTML("beforeend", batch.html);
     fillProgress(box);
-    tok = r.continuation;
+    if (batch.candidates.length) refreshRecommendationNext();
+    if (settings.recLanguages.length) sparse = batch.count ? 0 : sparse + 1;
+    visible += batch.count;
+    tok = r.continuation !== tok && sparse < 3 ? r.continuation : null;
     return !!tok;
-  });
+  };
+  if (settings.recLanguages.length && visible < 6) {
+    (async () => {
+      for (let i = 0; i < 3 && visible < 6; i++) if (!await load()) return;
+      if (current()) infinite(box, load);
+    })().catch(console.warn);
+  } else infinite(box, load);
 }
 
 // the related videos with the mixes, albums and playlists where YouTube puts them (index: after that many videos)
-function relatedCards(videos, lists, seen = new Set()) {
-  let out = "", i = 0;
-  const one = (key, html) => { if (seen.has(key)) return; seen.add(key); out += html; };
+function relatedCards(videos, lists, seen) {
+  let html = "", i = 0, count = 0;
+  const candidates = [];
+  const addList = (p) => {
+    if (seen.has(p.playlistId)) return;
+    seen.add(p.playlistId);
+    html += listCard(p);
+  };
   videos.forEach((v, n) => {
-    for (; i < lists.length && lists[i].index <= n; i++) one(lists[i].playlistId, listCard(lists[i]));
-    one(v.id, card(v, "compact"));
+    // Indices count every video on the raw page, including duplicates and hidden languages.
+    while (i < lists.length && lists[i].index <= n) addList(lists[i++]);
+    if (seen.has(v.id)) return;
+    seen.add(v.id);
+    candidates.push(v);
+    if (!matchesLanguage(v, settings)) return;
+    const item = card(v, "compact");
+    if (item) count++;
+    html += item;
   });
-  for (; i < lists.length; i++) one(lists[i].playlistId, listCard(lists[i]));
-  return out;
+  while (i < lists.length) addList(lists[i++]);
+  return { html, candidates, count };
 }
 
 // a mix plays from its first video with its list beside it; an album or a playlist opens on its page
@@ -656,9 +747,7 @@ function listCard(p) {
 // the queue changed (Play next, Add to queue): the next-video button, and the queue's panel when it's showing, follow it
 addEventListener("queuechange", () => {
   if (!W.id || player.info?.videoId !== W.id || player.mode === "shorts") return;
-  player.next = nextItem()?.v || null;
-  player.setIcons();
-  if (player.mode === "mini") syncMiniBtns();
+  setNext(nextItem()?.v || null);
   if (W.pl?.id === "QUEUE" && $(".w-plpanel")) renderPlaylistPanel(document);
 });
 
@@ -969,8 +1058,7 @@ function commentHtml(c, reply = false) {
 }
 
 // ---------------------------------------------------------------- Shorts
-export async function shorts(page, m, alive) {
-  const first = m[1];
+export async function shorts(page, first, alive, automatic = false) {
   if (player.mode === "mini" || (player.info && state.route !== "watch")) stopPlayer();
   page.innerHTML = `<div class="shorts-view"><div class="sv-scroll"></div>
     <div class="sv-nav"><button class="up">${icon("left")}</button><button class="down">${icon("right")}</button></div></div>`;
@@ -978,6 +1066,9 @@ export async function shorts(page, m, alive) {
   let ids = [];
   try { ids = JSON.parse(sessionStorage.getItem("yt.shortsCtx") || "[]"); } catch { }
   let i0 = ids.indexOf(first);
+  // a link to a hidden channel's Short plays it, and so do that channel's own page's (not the ones that come after)
+  const openedId = i0 < 0 ? first : null;
+  let allowCh = sessionStorage.getItem("yt.shortsCh");
   if (i0 < 0) { ids = [first, ...ids.filter((x) => x !== first)]; i0 = 0; }
   ids = ids.slice(i0);
   const slides = new Map();
@@ -1032,8 +1123,23 @@ export async function shorts(page, m, alive) {
       watched: Math.round(watched * 10) / 10, len: info.lengthSeconds || 0, liked: inList("likes", id), disliked: inList("dislikes", id),
     } }).catch(() => { });
   };
+  const blocked = (v, id) => v?.authorId && id !== openedId && v.authorId !== allowCh && state.blockedCh[v.authorId];
+  const skipped = new Set();
+  // Explicit choices (including subscription and channel queues) keep playing.
+  // A direct link always opens the requested ID, even if it is in an old queue.
+  const fromFeed = automatic || sessionStorage.getItem("yt.shortsSource") === "recommended";
+  const recommended = new Set(fromFeed ? ids : []);
+  if (!automatic) recommended.delete(first);
+  const addRecommendation = (v) => {
+    if (slides.has(v.id)) return;
+    // The full response can supply original audio even for a titled Short.
+    if (!matchesLanguage(v, settings, { pendingDetails: true })) { skipped.add(v.id); return; }
+    recommended.add(v.id);
+    addSlide(v.id);
+  };
   const addSlide = (id) => {
-    if (slides.has(id)) return;
+    if (!alive() || skipped.has(id) || slides.has(id)) return;
+    if (blocked(known.get(id), id)) { skipped.add(id); return; }
     const s = el(`<section class="short-slide" data-id="${esc(id)}"><div class="ss-media" style="background-image:url('${thumb(id)}')">
         <div class="ss-volume"><button class="ss-mute" title="${$t("음소거 (m)")}">${icon("vol")}</button><div class="ss-volbar"><input class="ss-volrange" type="range" min="0" max="1" step="0.01" aria-label="${$t("볼륨")}"></div></div>
         <button class="ss-audio" hidden aria-haspopup="menu" aria-label="${$t("오디오 트랙")}">${icon("audio")}<span></span></button>
@@ -1071,22 +1177,34 @@ export async function shorts(page, m, alive) {
     io.observe(s);
   };
   let loadingMore = false, active = null;
+  let fallbackPage = 1;   // hidden channels and duplicates don't count towards slides.size
   const moreShorts = async () => {
     if (loadingMore) return;
     loadingMore = true;
     try {
       // learned on this server from what you watch; popular Shorts if it has nothing yet
-      const r = await lib(`shorts/next?n=10&region=${REGION}&seq=1&seed=${[...slides.keys()][0] || ""}&skip=${[...slides.keys()].slice(-200).join(",")}`, { quiet: true });
-      r.items.forEach((v) => addSlide(v.id));
-      if (!r.items.length) throw 0;
+      const r = await lib(`shorts/next?n=${settings.recLanguages.length ? 30 : 10}&region=${REGION}&seq=1&seed=${[...slides.keys()][0] || ""}&skip=${[...slides.keys(), ...skipped].slice(-200).join(",")}`, { quiet: true });
+      const before = slides.size;
+      remember(r.items).forEach(addRecommendation);
+      if (slides.size === before) throw 0;
     } catch {
       try {
-        const pg = 1 + Math.floor(slides.size / 15);
-        const r = norm(await api(`/api/v1/search?q=%23shorts&type=video&duration=short&region=${REGION}&sort=views&date=week&page=${pg}`, { ttl: 600000 }));
-        r.forEach((v) => addSlide(v.id));
+        // Look past fully filtered pages, but bound the work if search repeats its results.
+        const before = slides.size;
+        for (let tries = 0; tries < 3 && alive() && slides.size === before; tries++) {
+          const r = norm(await api(`/api/v1/search?q=%23shorts&type=video&duration=short&region=${REGION}&sort=views&date=week&page=${fallbackPage}`, { ttl: 600000 }));
+          if (!r.length) break;
+          fallbackPage++;
+          r.forEach(addRecommendation);
+        }
       } catch { }
     }
     loadingMore = false;
+    if (!alive()) return;
+    if (!slides.size) {
+      page.innerHTML = `<div class="empty"><p>${esc($t("Shorts 를 찾지 못했어요"))}</p></div>`;
+      return;
+    }
     // the first Short was the only one when it started: the next ones are prefetched now that they are here
     // (once its own answer is in, as below, so they don't hold it up)
     if (active && W.id === active.dataset.id) prefetchNext(W.id);
@@ -1098,8 +1216,36 @@ export async function shorts(page, m, alive) {
   const io = new IntersectionObserver((es) => {
     for (const e of es) if (e.isIntersecting && e.intersectionRatio > 0.6) activate(e.target);
   }, { root: sc, threshold: [0.6] });
+  function skipBlocked(s) {
+    const id = s.dataset.id;
+    skipped.add(id);
+    slides.delete(id);
+    io.unobserve(s);
+    if (s === active) {
+      active = null;
+      cur = null;
+      stopPlayer();
+    } else if (W.id === id) {
+      // The next slide owns the DOM while the previous Short still owns playback.
+      // Keep the player mounted so the next load can use it.
+      player.stop();
+      W.id = W.info = W.v = null;
+    } else if (player.info?.videoId === id) {
+      // The next load has started. Silence the old media without cancelling its replacement.
+      player.video.pause();
+    }
+    s.remove();
+    if (slides.size < 4) moreShorts();
+  }
+  const onBlock = (authorId) => {
+    if (allowCh === authorId) allowCh = null;
+    for (const [id, slide] of slides) {
+      if (known.get(id)?.authorId === authorId) skipBlocked(slide);
+    }
+  };
   async function activate(s) {
-    if (active === s) return;
+    if (!alive() || active === s || !slides.has(s.dataset.id)) return;
+    if (blocked(known.get(s.dataset.id), s.dataset.id)) return skipBlocked(s);
     report();
     if (active) {
       $(".ss-audio", active).hidden = true;
@@ -1108,7 +1254,6 @@ export async function shorts(page, m, alive) {
     loaded = null;
     active = s;
     const id = s.dataset.id;
-    history.replaceState(history.state, "", `/shorts/${id}`);
     const media = s.querySelector(".ss-media");
     player.mode = "shorts";
     player.yielded = false;
@@ -1118,20 +1263,38 @@ export async function shorts(page, m, alive) {
     player.video.loop = true;
     const all = [...slides.keys()];
     if (all.indexOf(id) > all.length - 4) moreShorts();
+    const filterLanguage = () => recommended.has(id) && settings.recLanguages.length;
     let info, full;
     try {
-      // as on the watch page: the full answer when it is here already (prefetched), else the quick one, so the
-      // Short starts about half a second sooner; the channel's picture and the title in the app's language follow
+      // Only the full response has the watch-page title. Keep the fast start for unfiltered Shorts.
       full = videoInfo(id);
-      info = await Promise.race([full, videoInfoFast(id).then((f) => (f && !f.error ? f : full), () => full)]);
-    } catch (e) { player.showErr(e.message); return; }
+      const details = filterLanguage() ? full :
+        Promise.race([full, videoInfoFast(id).then((f) => (f && !f.error ? f : full), () => full)]);
+      [info] = await Promise.all([details, state.libReady]);
+      // Settings may have changed while loading. Cached queues can also lack channel IDs.
+      if (info.partial && (filterLanguage() || (!info.authorId && Object.keys(state.blockedCh).length))) info = await full;
+    } catch (e) { if (alive() && active === s) player.showErr(e.message); return; }
+    if (!alive() || active !== s) return;
+    const queued = known.get(id);
+    if (filterLanguage()) {
+      const original = (info.adaptiveFormats || []).filter((f) => /^audio/.test(f.type)).map(atrack).find((t) => t.orig && t.lang && !/^und(?:[-_]|$)/i.test(t.lang));
+      const video = { ...queued, ...info, title: info.title || queued?.title,
+        defaultAudioLanguage: original?.lang || info.defaultAudioLanguage || queued?.defaultAudioLanguage };
+      if (!matchesLanguage(video, settings)) return skipBlocked(s);
+    }
+    if (blocked(info, id) || blocked(queued, id)) return skipBlocked(s);
+    // Even the full response can lack a channel. Keep a known ID from the queue.
+    if (!info.authorId && queued?.authorId) info = { ...info, authorId: queued.authorId };
+    if (!info.authorId && id !== openedId && !allowCh && Object.keys(state.blockedCh).length) return skipBlocked(s);
+    // A reload treats the URL as an explicit choice. Publish only accepted slides.
+    history.replaceState(history.state, "", `/shorts/${id}`);
     // prefetch the next 2 Shorts
     prefetchNext(id);
-    if (active !== s) return;
     flushRecSig();   // a regular video that played until now
     W.id = id; W.info = info; W.v = remember([normVideo(info)])[0]; W.sentMeta = false; W.lastSave = 0; W.unwatchedAt = null; W.watchedLocked = false; W.pl = null; W.plWait = false; W.plEnded = null; W.plSeq++;
     player.next = null; player.hasPrev = false;
     await player.load(info, { start: 0 });
+    if (!alive() || active !== s) return;
     if (!hasPos(id)) ensurePos(id);
     player.video.loop = true;
     loaded = id;
@@ -1149,6 +1312,11 @@ export async function shorts(page, m, alive) {
     // started on the quick answer: the rest when the full one comes (still on this Short)
     if (info.partial) full.then((f) => {
       if (active !== s || W.id !== id || !f || f.error) return;
+      if (blocked(f, id)) return skipBlocked(s);
+      if (!f.authorId && info.authorId) f = { ...f, authorId: info.authorId };
+      // The menu needs the channel ID even when the fast response didn't include it.
+      if (f.authorId) W.v.authorId = f.authorId;
+      if (f.author) W.v.author = f.author;
       info = W.info = f;
       if (cur?.id === id) cur.info = f;
       if (!W.v.authorThumb) W.v.authorThumb = pickThumb(f.authorThumbnails, 88);
@@ -1166,7 +1334,8 @@ export async function shorts(page, m, alive) {
     s.querySelector(".like").onclick = (e) => { const on = !e.currentTarget.classList.contains("on"); e.currentTarget.classList.toggle("on", on); setList("likes", W.v, on); };
     s.querySelector(".dis").onclick = (e) => { const on = !e.currentTarget.classList.contains("on"); e.currentTarget.classList.toggle("on", on); setList("dislikes", W.v, on, true); };
     s.querySelector(".shr").onclick = () => shareDialog(W.v);
-    s.querySelector(".more").onclick = (e) => videoMenu(e.currentTarget, W.v);
+    const menuVideo = W.v;
+    s.querySelector(".more").onclick = (e) => videoMenu(e.currentTarget, menuVideo, { onBlock });
     s.querySelector(".cmt").onclick = () => {
       const sheet = el(`<div class="sheet"><div class="sheet-in"><div class="sheet-h"><b>${$t("댓글")}</b><button>${icon("close")}</button></div><div class="sheet-body"></div></div></div>`);
       document.body.append(sheet);
@@ -1176,7 +1345,7 @@ export async function shorts(page, m, alive) {
     };
   }
   ids.forEach(addSlide);
-  if (ids.length < 5) moreShorts();
+  if (slides.size < 5) moreShorts();
   const go = (d) => { const all = [...sc.children]; const i = all.indexOf(active); const t = all[Math.max(0, Math.min(all.length - 1, i + d))]; t?.scrollIntoView({ behavior: "smooth" }); };
   $(".up", page).onclick = () => go(-1);
   $(".down", page).onclick = () => go(1);

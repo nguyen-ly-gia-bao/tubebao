@@ -1,6 +1,10 @@
 // YouTube-style player: controls, captions, storyboards, chapters and SponsorBlock drawn on top of Shaka (DASH/HLS).
 // Built once and reused (moving between pages continues seamlessly in the mini player).
 import { $, $$, el, esc, icon, fmtTime, settings, toast, copy, localUrl, parseT, toGate, SERVER_MAX_H, PUBLIC, INSTANCE_PUBLIC, IPHONE, IPAD, siteName, LIVE_CC_ENGINES, kept, modeReady } from "./util.js";
+// Settings → No more than the screen shows (#561): the smallest quality that fills this whole screen (not the window,
+// so full screen stays sharp), by its shorter side in real pixels
+export const screenCap = (w = screen.width, h = screen.height, dpr = devicePixelRatio || 1) =>
+  [360, 480, 720, 1080, 1440, 2160, 4320].find((q) => q >= Math.round(Math.min(w, h) * dpr) - 8) || 4320;
 // a track's quality is its shorter side: 1080p is 1920 x 1080 and, on its side, 1080 x 1920
 const Q = (t) => (t.width && t.height ? Math.min(t.width, t.height) : t.height || 0);
 import { $t, LANG, LANGS, LOCALE } from "./i18n.js";
@@ -8,6 +12,7 @@ import { sound } from "./sound.js";
 import { sha256Prefix } from "./sha256.js";
 import { installDashCapabilities } from "./dash-capabilities.js";
 import { SPEEDS, startRate, isPick, readPick } from "./speed.js";
+import { fitBufferRange } from "./buffer.js";
 
 const isTouch = matchMedia("(pointer: coarse)").matches;
 const SB_CATS = {
@@ -123,6 +128,8 @@ export function loadShaka() {
 }
 // prefetch it in idle time after the home page is up (so a click starts at once)
 // (weak devices like TVs do not prefetch right away: the page freezes while it loads)
+const SAMSUNG_TV = /Tizen|SMART-TV.*Samsung/i.test(navigator.userAgent);
+export const LG_TV = /Web0S|webOS/i.test(navigator.userAgent);
 export const TV_DEVICE = /TubeHausTV|HomeTubeTV|Android TV|GoogleTV|Google TV|AFT[A-Z]|BRAVIA|SMART-TV|SmartTV|HbbTV|Tizen|Web0S|webOS|TV Bro|Puffin.*TV|CrKey|AndroidTV/i.test(navigator.userAgent);
 // (TVs wait 6 s after the home page, so the first click does not wait either)
 setTimeout(() => (window.requestIdleCallback || ((f) => f()))(() => loadShaka().catch(() => { }), { timeout: 8000 }), TV_DEVICE ? 6000 : 0);
@@ -142,6 +149,7 @@ export function audioName(o) {
 
 export class Player {
   constructor() {
+    this.stopGeneration = 0;
     this.on = {};            // ended, next, prev, mini, theater, progress, error, title
     this.info = null;
     this.chapters = [];
@@ -267,22 +275,31 @@ export class Player {
 
   // ------------------------------------------------------------ load
   async load(info, { start = 0, autoplay = true } = {}) {
+    // A removed Short can still be waiting for its saved file, player setup or stream.
+    const generation = this.stopGeneration;
+    const stopped = () => generation !== this.stopGeneration;
     this.snd?.level(info.loudnessDb ?? NaN);
+    if (this.voice && this.info?.videoId !== info.videoId) this.voiceOver(false);
     this.rateLoading = true;   // loading resets the rate: no pick until this video's speed is set (below)
     this.root.classList.remove("held2x");   // and a hold for 2x ends: letting go doesn't put the old video's speed on this one
     // the server's defaults for a new device (the default speed among them, #367) are in before the start speed is
     // picked below; kept() waits for them too, a live stream doesn't ask it
     await modeReady;
+    if (stopped()) return;
+    // LG TVs (webOS) too: Shaka stays at 0:00 there (#684); a stream their player doesn't start goes to Shaka after all.
+    // Samsung TVs (Tizen) once their MediaSource refused a video (Shaka's 3014 on the 2026 sets): ownPlayer, see onError.
     // iPhone and iPad: the device's own player (HLS) instead of Shaka. Shaka runs on ManagedMediaSource there, which starts
     // with a black picture (on iPadOS Chrome it stays black), has no Picture-in-Picture over other apps and no AirPlay
     // kept on the server (#126): the browser's own player plays that one file (Safari can't play a WebM one)
     const keptFile = info.liveNow ? null : (await kept())[info.videoId];
+    if (stopped()) return;
     this.keptFile = keptFile && !(/\.webm$/.test(keptFile.file || "") && (IPHONE || IPAD)) ? `/api/p/yt/saved/file?id=${encodeURIComponent(info.videoId)}` : null;
     // only a file with picture and sound together (an age-restricted video, #262): that one file, as a kept one
     const muxed = !info.liveNow && !(info.adaptiveFormats || []).length && (info.formatStreams || []).at(-1);
     if (!this.keptFile && muxed) this.keptFile = `/latest_version?id=${encodeURIComponent(info.videoId)}&itag=${encodeURIComponent(muxed.itag)}`;
-    let native = this.native = !!this.keptFile || ((IPHONE || IPAD) && settings.nativeIphone && !(info.liveNow && !info.hlsUrl));
+    let native = this.native = !!this.keptFile || ((LG_TV || this.ownPlayer || ((IPHONE || IPAD) && settings.nativeIphone)) && !(info.liveNow && !info.hlsUrl));
     if (!native || this.keptFile) await this.init();
+    if (stopped()) return;
     this.info = info;
     this.live = !!(info.liveNow && info.hlsUrl);
     this.lockH = null;
@@ -317,6 +334,7 @@ export class Player {
       r.classList.remove("native", "buffering");
       this.hideErr();
       await this.init();
+      if (stopped()) return;
       r.classList.add("buffering");
     }
     if (!native) {
@@ -332,21 +350,26 @@ export class Player {
       const pre = !this.live && !start ? this.takePreload(info.videoId) : null;
       try {
         const pm = pre && await pre.catch(() => null);
-        if (pm) await this.sp.load(pm).catch((e) => { if (e?.code === 7000) throw e; return this.sp.load(src, 0); });
+        if (stopped()) { pm?.destroy(); return; }
+        if (pm) await this.sp.load(pm).catch((e) => {
+          if (stopped() || e?.code === 7000) throw e;
+          return this.sp.load(src, 0);
+        });
         else await this.sp.load(src, this.live ? null : start || 0);
       } catch (e) {
-        if (e && e.code === 7000) return;   // interrupted by switching to another video
+        if (stopped() || e?.code === 7000) return;   // interrupted by switching to another video
         if (this.live || this.info !== info) { this.onError(e); return; }
         try {
           // This extensionless fallback is DASH; HEAD responses may omit Content-Type.
           await this.sp.load(`/api/manifest/dash/id/${info.videoId}?local=true`, start || 0, "application/dash+xml");
         } catch (e2) {
-          if (e2 && e2.code === 7000) return;
+          if (stopped() || e2?.code === 7000) return;
           this.onError(e2);
           return;
         }
       }
     }
+    if (stopped()) return;
     // the default speed, or the one picked for this same video in this tab (#367); the default rate too,
     // so a reset by the media element lands on it
     // (storage that can't be read, blocked or turned off, just has no pick)
@@ -358,6 +381,7 @@ export class Player {
     this.startAudio();
     if (!native) {
       await this.rateTracks();
+      if (stopped()) return;
       this.applyDefaultQuality();
     }
     this.dropWatch();
@@ -369,7 +393,7 @@ export class Player {
       fetch(`/api/p/yt/heat?v=${encodeURIComponent(info.videoId)}`, { credentials: "same-origin" }).then((r) => (r.ok ? r.json() : null))
         .then((h) => { if (this.info === info && h && h.heat && h.heat.length) { this.heat = h; this.drawHeat(); } }).catch(() => { });
     }
-    if (autoplay && !this.yielded) this.play();
+    if (autoplay && !this.yielded && !stopped()) this.play();
   }
 
   // native path (see load): the browser's own player. VOD comes as the HLS the server builds from the MP4 streams
@@ -389,6 +413,8 @@ export class Player {
         const ac = new AbortController();
         v.addEventListener("loadedmetadata", () => { ac.abort(); ok(); }, { signal: ac.signal });
         v.addEventListener("error", () => { ac.abort(); no(v.error); }, { signal: ac.signal });
+        // an LG TV can wait on a stream without ever saying it failed
+        if (LG_TV || this.ownPlayer) { const t = setTimeout(() => { ac.abort(); no(new Error("timeout")); }, 25000); ac.signal.addEventListener("abort", () => clearTimeout(t)); }
       });
     } catch {
       return false;
@@ -448,10 +474,12 @@ export class Player {
     return [0, this.video.duration || this.info?.lengthSeconds || 0];
   }
   stop() {
+    this.stopGeneration++;
     this.video.pause();
     if (this.sp) this.sp.unload().catch(() => { });
     this.releaseNative();
     this.info = null;
+    if (this.voice) this.voiceOver(false);
   }
 
   // ------------------------------------------------------------ quality
@@ -521,11 +549,11 @@ export class Player {
     // The browser's media buffer (MSE) is capped at about 150 MB. Buffering 120 s of 8K (~58 Mbps) overflows it
     // and it stutters, appending and evicting over and over. So size the buffer from the chosen track's bitrate.
     if (this.live || !t) return;
-    const secs = (120e6 * 8) / (t.bandwidth || 5e6);
-    // TVs only: 20 s ahead, 10 s behind (YouTube buffers about 15-20 s too; weak devices get busy appending)
-    // the time chosen in Settings (Buffer ahead) wins over the automatic one, still within the memory limit
-    const goal = Math.max(8, Math.min(+settings.buffer || (TV_DEVICE ? 20 : settings.dataSaver ? 30 : 120), Math.floor(secs * 0.8)));
-    const behind = Math.max(3, Math.min(TV_DEVICE ? 10 : 30, Math.floor(secs * 0.2)));
+    const { goal, behind } = fitBufferRange(t.bandwidth, {
+      bufferSetting: settings.buffer,
+      dataSaver: settings.dataSaver,
+      tvDevice: TV_DEVICE,
+    });
     this.sp.configure({ streaming: { bufferingGoal: goal, bufferBehind: behind } });
   }
   // The next Short, as YouTube's own Shorts do: its list and the first pieces of sound and picture fetched while
@@ -553,8 +581,8 @@ export class Player {
   userCap() {
     // Default: always the best quality, on TVs too. A cap chosen in settings limits it; data saver means 480p or less.
     if (settings.dataSaver) return 480;
-    if (settings.quality !== "auto" && settings.quality !== "max") return +settings.quality;
-    return Infinity;
+    const cap = settings.quality !== "auto" && settings.quality !== "max" ? +settings.quality : Infinity;
+    return settings.fitScreen ? Math.min(cap, screenCap()) : cap;
   }
   applyDefaultQuality() {
     // if the video has 60 fps, 60 fps comes first
@@ -570,6 +598,7 @@ export class Player {
   dropWatch() {
     // When many frames drop (the device struggles with this codec) switch to another codec at the same height and frame rate. The quality stays.
     clearInterval(this.dropT);
+    if (LG_TV && this.native && !this.live) { this.nativeWatch(); return; }
     let last = null, bad = 0, stuck = 0;
     this.dropT = setInterval(() => {
       const v = this.video, q = v.getVideoPlaybackQuality?.();
@@ -611,6 +640,26 @@ export class Player {
         }
       }
       last = q;
+    }, 4000);
+  }
+  // An LG TV's own player can stand still with seconds of video loaded and never say a word (#684): opened again at
+  // the same place after 24 s, twice at most (counted anew after 2 minutes of playing)
+  nativeWatch() {
+    const info = this.info, v = this.video;
+    let at = -1, still = 0, moving = 0, tries = 0, busy = false;
+    const timer = this.dropT = setInterval(async () => {
+      if (this.info !== info || !this.native) { clearInterval(timer); return; }
+      if (busy) return;
+      if (v.paused || v.seeking || v.ended || v.error || v.currentTime > v.duration - 3) { at = -1; still = 0; return; }
+      if (v.currentTime !== at) { at = v.currentTime; still = 0; if (++moving >= 30) tries = 0; return; }
+      moving = 0;
+      if (++still < 6 || tries >= 2) return;
+      still = 0; tries++; busy = true;
+      const ok = await this.loadNative(info, at);
+      busy = false;
+      if (this.info !== info || this.dropT !== timer) return;
+      if (ok) this.play();
+      else this.on.reload?.(info.videoId, at);
     }, 4000);
   }
   guard() {
@@ -671,6 +720,7 @@ export class Player {
   }
   async setCaption(c) {
     this.capTrack = c;
+    if (this.voice) this.hush();
     this.cues = null;
     this.q(".b-cc").classList.toggle("on", !!c);
     this.renderCaption(true);
@@ -779,6 +829,44 @@ export class Player {
       if (!this.capTrack) { const l = this.captionList(); const c = l.find((x) => !x.poll) || l[0]; if (c) this.setCaption(c); }
       if (this.capTrack) this.flash(this.capTrack.label);
     }
+  }
+  // Voice-over: the captions read aloud by the device's own voice (speechSynthesis), the video turned down meanwhile.
+  // Off again with the next video. A line that comes while the one before is still read is read faster, and only
+  // the newest one waits, so the voice never falls far behind the picture.
+  voiceOver(on) {
+    this.voice = !!on;
+    this.hush();
+  }
+  hush() {
+    this.spoken = null;
+    if (window.speechSynthesis) speechSynthesis.cancel();
+    this.duck(false);
+  }
+  duck(on) {
+    if (!!this.ducked === !!on) return;
+    if (on) { this.ducked = { v: this.video.volume }; this.video.volume = this.ducked.v * 0.25; }
+    else { const was = this.ducked.v; this.ducked = null; this.video.volume = was; }
+  }
+  speakCaption() {
+    if (!this.voice || !this.capTrack || !this.cues || !window.speechSynthesis) return;
+    if (this.video.paused) { if (this.ducked) this.hush(); return; }
+    const t = this.video.currentTime;
+    let c = null;
+    for (const x of this.cues) { if (x.s > t) break; if (x.e > t) c = x; }
+    if (!c || c === this.spoken) return;
+    // rolling captions repeat the line before: only what is new is read
+    const last = this.spoken ? this.spoken.text.split("\n") : [];
+    const text = c.text.split("\n").filter((l) => !last.includes(l)).join(" ").replace(/\[[^\]]*\]|♪/g, "").trim();
+    this.spoken = c;
+    if (!text) return;
+    const busy = speechSynthesis.speaking;
+    if (speechSynthesis.pending) speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = this.capTrack.lang && this.capTrack.lang !== "auto" ? this.capTrack.lang : LANG;
+    u.rate = Math.min(2, this.video.playbackRate * (busy ? 1.4 : 1.1));
+    u.onstart = () => { if (this.voice) this.duck(true); };
+    u.onend = u.onerror = () => { if (!speechSynthesis.speaking && !speechSynthesis.pending) this.duck(false); };
+    speechSynthesis.speak(u);
   }
   renderCaption(force) {
     const box = this.q(".ytp-caption");
@@ -964,7 +1052,9 @@ export class Player {
     v.addEventListener("loadeddata", () => r.classList.remove("poster"));
     v.addEventListener("durationchange", () => this.drawSegs());
     v.addEventListener("volumechange", () => {
-      if (!v.muted && v.volume > 0) settings.volume = v.volume;
+      // turned down for the voice-over (duck) isn't a volume anyone chose; changed by hand meanwhile is
+      if (this.ducked) { if (Math.abs(v.volume - this.ducked.v * 0.25) > 0.01) this.ducked.v = v.volume; }
+      else if (!v.muted && v.volume > 0) settings.volume = v.volume;
       if (!v.muted && this.autoMuted) { this.autoMuted = false; this.root.classList.remove("automuted"); }
       this.setIcons();
     });
@@ -1238,6 +1328,16 @@ export class Player {
     void b.offsetWidth;
     b.classList.add("go");
   }
+  /** the next chapter, or back to this one's start (near its start, to the one before); false without chapters */
+  chapterStep(d) {
+    const list = this.chapters, t = this.video.currentTime;
+    if (!list.length) return false;
+    let at = list.length - 1;
+    while (at > 0 && list[at].start > t + 0.5) at--;
+    const to = d > 0 ? list[at + 1] : t - list[at].start > 3 ? list[at] : list[Math.max(0, at - 1)];
+    if (to) { this.seek(to.start); this.flash(to.title); }
+    return true;
+  }
   seekFx(side, n) {
     const f = this.q(side < 0 ? ".ytp-seekfx.l" : ".ytp-seekfx.r");
     f.querySelector("span").textContent = $t("{0}초", n);
@@ -1337,6 +1437,7 @@ export class Player {
     }
     if (page === "cc") {
       return head($t("자막")) + opt("cc", "", $t("사용 안함"), !this.capTrack) +
+        (window.speechSynthesis && this.capTrack ? `<div class="mi" data-a="voice">${icon("audio")}<span class="lb">${$t("자막 소리로 읽기")}</span><span class="tg ${this.voice ? "on" : ""}"><i></i></span></div>` : "") +
         this.captionList().map((c, i) => opt("cc", i, esc(c.label), this.capTrack && this.capTrack.url === c.url)).join("") +
         `<div class="mo" data-a="go:capstyle"><i class=sp></i><span>${$t("옵션 (크기·배경)")}</span></div>`;
     }
@@ -1371,6 +1472,7 @@ export class Player {
       this.setCaption(c);
       return this.closeMenu();
     }
+    if (a === "voice") { this.voiceOver(!this.voice); return this.openMenu("cc"); }
     if (a === "capsize") { settings.capSize = +val; this.renderCaption(true); return this.openMenu("capstyle"); }
     if (a === "capbg") { settings.capBg = +val; this.renderCaption(true); return this.openMenu("capstyle"); }
     if (a === "audio") {
@@ -1485,16 +1587,26 @@ export class Player {
   closeCtx() { this.ctxOpen = false; this.q(".ytp-ctx").classList.remove("show"); }
 
   // ------------------------------------------------------------ end screen / errors
+  // Update only the preview so a late recommendation keeps the timer and button handlers.
+  updateEndCard(next) {
+    const card = this.q(".ytp-end.show .nx-card");
+    if (!card) return;
+    if (!next) return this.hideEnd();
+    card.querySelector("img").src = `/vi/${next.id}/mqdefault.jpg`;
+    card.querySelector(".nx-t").textContent = next.title || "";
+    card.querySelector(".nx-a").textContent = next.author || "";
+  }
   showEnd(next, seconds, onGo, onCancel) {
     const e = this.q(".ytp-end");
-    if (!next) { e.innerHTML = ""; return; }
+    if (!next) return this.hideEnd();
     e.innerHTML = `
       <div class="nx">
         <div class="nx-h">${$t("다음 동영상")} <b class="cnt">${seconds}</b></div>
-        <div class="nx-card"><img src="/vi/${esc(next.id)}/mqdefault.jpg" alt=""><div><div class="nx-t">${esc(next.title)}</div><div class="nx-a">${esc(next.author)}</div></div></div>
+        <div class="nx-card"><img alt=""><div><div class="nx-t"></div><div class="nx-a"></div></div></div>
         <div class="nx-b"><button class="cancel">${$t("취소")}</button><button class="go">${$t("지금 재생")}</button></div>
       </div>`;
     e.classList.add("show");
+    this.updateEndCard(next);
     this.showCtl(true);
     let n = seconds;
     clearInterval(this.endT);
@@ -1521,6 +1633,12 @@ export class Player {
     // the video URL expired (403) or the connection dropped: reopen once at the same time
     // (a link that expires after an hour of playing may reopen again: the count starts over a minute after the last one)
     if (this.retriedAt && Date.now() - this.retriedAt > 60000) this.retried = 0;
+    // Samsung's 2026 TVs refuse some videos in MediaSource (3014), and would again on every try: the TV's own player
+    // then, from the same place, for the rest of the visit
+    if (SAMSUNG_TV && d.category === 3 && !this.ownPlayer && this.info) {
+      this.ownPlayer = true;
+      return this.on.reload?.(this.info.videoId, this.video.currentTime);
+    }
     if (this.info && this.retried < 2 && (d.code === 1001 || d.code === 1002 || d.code === 3016 || d.category === 3)) {
       this.retried++;
       this.retriedAt = Date.now();
@@ -1572,6 +1690,7 @@ export class Player {
       const txt = ch ? `• \u2068${ch.title}\u2069` : "";
       if (cb.dataset.t !== txt) { cb.dataset.t = txt; cb.innerHTML = txt ? `${esc(txt)} ${icon("right")}` : ""; }
       this.sponsorCheck();
+      this.speakCaption();
       if (this.sleepAt > 0 && Date.now() > this.sleepAt) { this.sleepAt = 0; v.pause(); toast($t("수면 타이머: 재생을 멈췄어요")); }
       this.on.tick?.(v.currentTime);
       if (!this.musicOn && "mediaSession" in navigator && navigator.mediaSession.setPositionState && !this.live && isFinite(v.duration)) {
@@ -1685,6 +1804,9 @@ export class Player {
   // ------------------------------------------------------------ keyboard shortcuts (same as YouTube)
   key(e) {
     const v = this.video, k = e.key;
+    // Ctrl (Option on a Mac) + left or right: the chapter before or after
+    const mod = /Mac/.test(navigator.platform) ? e.altKey && !e.ctrlKey : e.ctrlKey && !e.altKey;
+    if (mod && !e.metaKey && !e.shiftKey && (k === "ArrowLeft" || k === "ArrowRight")) return this.chapterStep(k === "ArrowLeft" ? -1 : 1);
     // AltGr (Ctrl+Alt on Windows) types < and > on some layouts
     if ((e.ctrlKey || e.metaKey || e.altKey) && !e.getModifierState?.("AltGraph")) return false;
     const frame = 1 / (this.curTrack()?.frameRate || 30);
