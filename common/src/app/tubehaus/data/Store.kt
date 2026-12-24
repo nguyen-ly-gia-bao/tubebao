@@ -320,6 +320,13 @@ class Store(dir: Path) {
 
     /** one at a time: a switch, and what is left of one */
     private val moving = SysLock()
+
+    /** A confirmed import runs in the background. Keep its library and song
+     * updates together with respect to a profile switch. */
+    internal fun importFor(person: String, files: List<Imported>): List<ImportResult>? = moving.run {
+        if (people.value.current == person) files.map { Transfer.merge(this, it) } else null
+    }
+
     /** files that may be the other person's, after the app ended in the middle of a switch */
     private val waiting = ArrayList<Pair<JsonFile<*>, String>>()
     private var settling = false
@@ -363,6 +370,28 @@ class Store(dir: Path) {
         people.update { it.copy(names = (if (it.names.isEmpty()) listOf("") else it.names) + "$id:$name") }
         people.flushNow()
         return id
+    }
+
+    /** a new name for [id], the first person included (Discord) */
+    fun renamePerson(id: String, name: String) {
+        val n = name.trim().take(40)
+        if (n.isEmpty()) return
+        people.update { p -> if (id.isEmpty()) p.copy(firstName = n) else p.copy(names = p.names.map { if (personId(it) == id) "$id:$n" else it }) }
+        people.flushNow()
+    }
+
+    /**
+     * What [id] has put together with what the person using the app now has: subscriptions, history, lists, groups and
+     * liked songs, nothing twice. [id] keeps theirs. Null when their files can't be read now.
+     */
+    fun bringTogether(id: String): ImportResult? = moving.run {
+        if (id == people.value.current || !settled()) return@run null
+        runCatching {
+            val l = lib.peek(folder(id) / "library.json")
+            val m = music.peek(folder(id) / "music.json")
+            Transfer.merge(this, Imported("TubeHaus", l.subs, l.hist, l.playlists.values.filter { !it.music }.map { it.title to it.items }, l.wl, l.likes, l.dislikes,
+                l.pos.filterValues { it.size > 2 }, l.groups.map { it.name to it.channels }, m.liked))
+        }.getOrNull()
     }
 
     fun hasPin(id: String) = people.value.pins[id] != null
@@ -429,7 +458,7 @@ class Store(dir: Path) {
 
     /** with a server connected: the same change for it (the endpoints the web version uses) */
     private fun push(path: String, key: String = "", body: JsonObjectBuilder.() -> Unit) {
-        if (settings.value.server.isEmpty()) return
+        if (settings.value.server.isEmpty() || settings.value.serverPublic) return   // a public instance keeps no library
         val op = SyncOp(path, buildJsonObject(body), key)
         queue.update { q -> (if (key.isEmpty()) q else q.filter { it.key != key }) + op }
         onQueued?.invoke()
@@ -463,6 +492,13 @@ class Store(dir: Path) {
 
     fun setLastWasMusic(on: Boolean) {
         if (music.value.lastWasMusic != on) music.update { it.copy(lastWasMusic = on) }
+    }
+
+    /** the music queue for the next start (#491), null when there is none. While history is off (or in incognito) the
+     *  one kept before stays as it was: nothing is kept, nothing dropped */
+    fun keepMusicQueue(q: KeptQueue?) {
+        if (noHistory) return
+        if (music.value.queue != q) music.update { it.copy(queue = q) }
     }
 
     // the music tab's lists on the server (the web's shape: an opened page's "sub", a search as {id})
@@ -662,12 +698,17 @@ class Store(dir: Path) {
         if (settings.value.profile.isEmpty()) push("/yt/hist/del") { put("id", id) }
     }
 
+    /** how often the history was cleared since the start: the music queue playing then isn't kept again (#491) */
+    var historyCleared = 0
+        private set
+
     fun clearHistory() {
+        historyCleared++
         lib.update { it.copy(hist = emptyList(), pos = emptyMap()) }
         if (settings.value.profile.isEmpty()) push("/yt/hist/del") { put("all", true) }
-        // what was watched when goes too, and the music tab's recent songs
+        // what was watched when goes too, and the music tab's recent songs and its kept queue (#491)
         stats.update { WatchStats() }
-        music.update { it.copy(recent = emptyList(), searches = emptyList()) }
+        music.update { it.copy(recent = emptyList(), searches = emptyList(), queue = null) }
     }
 
     /**

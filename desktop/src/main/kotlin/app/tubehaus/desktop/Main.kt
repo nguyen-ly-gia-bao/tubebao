@@ -102,10 +102,47 @@ class DesktopPlatform : Platform {
     // TUBEHAUS_TV=1: the TV layout on a computer, driven with the arrow keys, Enter and Escape (to try it without a TV)
     // Settings → TV mode (#422): a mini PC under the TV with a remote; the screen is drawn again when it changes
     override val tv: Boolean get() = System.getenv("TUBEHAUS_TV") == "1" || appState?.store?.settings?.value?.tvMode == 1
+    override val offersGpuVideo get() = GpuWindow.supported
     val mpv = MpvPlayer()
     override val player get() = mpv
-    // made on the first hover, small and silent (no TV: no pointer there)
-    override val previewPlayer: app.tubehaus.ui.VideoPlayer? by lazy { if (tv) null else MpvPlayer() }
+    private var preview: MpvPlayer? = null
+    private var shutdown: Thread? = null
+    override val previewPlayer: MpvPlayer?
+        get() {
+            if (tv || shutdown != null) return null
+            return preview ?: MpvPlayer().also { it.hoverPreview = true; preview = it }
+        }
+
+    /** Called on the window thread. Quit can arrive while a child is still shutting down.
+     * Reuse that worker and keep the drawing surface alive until both players are done. */
+    internal fun closeWindow(state: AppState, closed: () -> Unit = {}): Thread {
+        shutdown?.let { return it }
+        val hover = preview
+        val worker = thread(start = false, isDaemon = true, name = "mpv-shutdown") {
+            try {
+                if (hover != null) {
+                    runCatching { hover.stop() }
+                    runCatching { hover.shutdown() }
+                }
+                runCatching { mpv.shutdown() }
+            } finally {
+                java.awt.EventQueue.invokeLater(closed)
+            }
+        }
+        shutdown = worker
+        preview = null
+        onNewWindow = null
+        restoring?.stop()
+        try {
+            state.playback.close()
+        } finally {
+            state.gone()
+            frame?.isVisible = false
+            worker.start()
+        }
+        return worker
+    }
+
     override val caster: app.tubehaus.ui.Caster by lazy {
         app.tubehaus.cast.GoogleCast(kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main))
     }
@@ -391,8 +428,8 @@ class DesktopPlatform : Platform {
     override val canTranslate get() = translator.available
     override suspend fun translate(text: String, target: String) = translator.translate(text, target)
 
-    // an invisible pointer while the video plays with its controls hidden
-    override val blankPointer = PointerIcon(
+    // Initialize AWT on the startup thread so Linux gets the correct window class.
+    override val blankPointer = if (GraphicsEnvironment.isHeadless()) null else PointerIcon(
         Toolkit.getDefaultToolkit().createCustomCursor(BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB), Point(0, 0), "none"),
     )
 }
@@ -463,6 +500,8 @@ private fun startApp() {
     System.setProperty("sun.awt.noerasebackground", "true")
     // Linux: the desktop's scale (200% on a HiDPI screen), before the window system starts (#195)
     LinuxScale.apply()
+    // Linux: the window is known by the installed app's name, so the dock shows its icon (#694)
+    LinuxIcon.apply()
     // Windows: drawn with Direct3D, Skia's own choice there. OpenGL (used before, against a white flash while the
     // window grew, which the line above already stops) went black in full screen on some laptops' graphics
     // (Intel, Galaxy Book): the whole screen stayed dark until full screen was left. -Dskiko.renderApi=OPENGL still picks it
@@ -506,6 +545,8 @@ private fun startApp() {
     WindowsMediaKeys(state).start()
     // Windows: the media panel (volume flyout, lock screen): what plays and its buttons
     WindowsMediaSession(state) { platform.frame }.start()
+    // Windows: Discord Rich Presence (watching TubeHaus / listening to TubeHaus)
+    DiscordPresence(state).start()
     // more windows: a video opened with a middle click, each with its own player, the library shared
     val extras = androidx.compose.runtime.mutableStateListOf<Extra>()
     var open: ((app.tubehaus.engine.Video, List<app.tubehaus.engine.Video>) -> Boolean)? = null
@@ -533,20 +574,20 @@ private fun startApp() {
             val max = ws.placement == WindowPlacement.Maximized
             val sz = ws.size
             state.store.settings.update { it.copy(winMax = max, winW = if (max || ws.placement == WindowPlacement.Fullscreen) it.winW else sz.width.value.toInt(), winH = if (max || ws.placement == WindowPlacement.Fullscreen) it.winH else sz.height.value.toInt()) }
-            for (x in extras) x.state.playback.close()
-            state.playback.close()
+            // the music queue stays for the next start (#491); closing the window finds nothing playing then
+            state.playback.close(keep = true)
+            val workers = extras.map { it.platform.closeWindow(it.state) } + platform.closeWindow(state)
             state.store.flush()
             // nothing more is written from here: a TubeHaus opened again right away starts as usual, instead of
             // asking this one, on its way out, to show its window
             SingleInstance.release()
-            // the windows go at once. mpv takes a second or two to let go of its threads below (it waits for its audio
-            // output and the stream it reads), and the window stood on screen, frozen, all that time
-            for (x in extras) x.platform.frame?.isVisible = false
-            platform.frame?.isVisible = false
-            // mpv lets go of its threads and the video drivers off the window's thread, a few seconds at most:
-            // on Linux it could hold the window for 20 s and then crash while the window still drew (#212)
-            val players = extras.map { it.platform.mpv } + platform.mpv
-            Thread { for (m in players) runCatching { m.shutdown() } }.apply { isDaemon = true; start() }.join(4000)
+            // A single deadline for all the hidden windows, including any already closing (#212).
+            val deadline = System.nanoTime() + 4_000_000_000L
+            for (worker in workers) {
+                val left = (deadline - System.nanoTime()) / 1_000_000
+                if (left <= 0) break
+                worker.join(left)
+            }
             Thread { Thread.sleep(6000); Runtime.getRuntime().halt(0) }.apply { isDaemon = true; start() }
             exitWatch()
             exitApplication()
@@ -594,14 +635,12 @@ private fun startApp() {
             val xs = rememberWindowState(size = DpSize(1100.dp, 720.dp))
             x.platform.window = xs
             AppWindow(x.state, x.platform, xs, x.video.title.ifEmpty { "TubeHaus" }, onQuit = quit) {
-                x.state.playback.close()
-                // gone at once; its player lets go behind it (a second or two, which held every window still), and
-                // only then the window it draws into
-                x.platform.frame?.isVisible = false
-                Thread { runCatching { x.platform.mpv.shutdown() }; java.awt.EventQueue.invokeLater { extras.remove(x); x.state.gone() } }
-                    .apply { isDaemon = true; start() }
+                x.platform.closeWindow(x.state) { extras.remove(x) }
             }
-            androidx.compose.runtime.LaunchedEffect(x) { x.state.watch(x.video, x.queue) }
+            androidx.compose.runtime.LaunchedEffect(x) {
+                x.state.playback.holdNext = state.store.settings.value.newWindowPaused
+                x.state.watch(x.video, x.queue)
+            }
         }
     }
 }
@@ -690,7 +729,9 @@ private fun AppWindow(state: AppState, platform: DesktopPlatform, ws: WindowStat
                             // in a text box the arrows move the cursor
                             keys.typing -> false
                             state.current is Screen.Shorts -> state.shortsKeys?.invoke(e.key) ?: false
-                            state.fullscreen || state.current is Screen.Watch -> playerKey(state, e.key)
+                            state.fullscreen || state.current is Screen.Watch ->
+                                // Ctrl+Left/Right: the chapter before or after, as on YouTube
+                                arrow && e.isCtrlPressed && state.playback.chapterStep(if (back) -1 else 1) || playerKey(state, e.key)
                             else -> false
                         }
                     }
@@ -743,6 +784,17 @@ private fun AppWindow(state: AppState, platform: DesktopPlatform, ws: WindowStat
                 if (s0.winMax && !platform.tv) WinFrame.normalBounds(window, maxOf(s0.winW, MIN_W).takeIf { s0.winW >= 400 } ?: firstSize.width,
                     maxOf(s0.winH, MIN_H).takeIf { s0.winH >= 300 } ?: firstSize.height)
                 WinFrame.darkTitleBar(window)
+            }
+            // Skiko needs to draw once before its GL context exists. Pin the setting
+            // to this window's lifetime so an edit never interrupts a playing video.
+            val gpuVideo = androidx.compose.runtime.remember(window) {
+                platform.offersGpuVideo && state.store.settings.value.gpuVideo
+            }
+            if (gpuVideo && visible && platform.mpv.available) {
+                // Also retry after a first-run library download or a slow first paint.
+                androidx.compose.runtime.LaunchedEffect(window, state.playback.video?.id) {
+                    platform.mpv.prepareGpu(window)
+                }
             }
             // the first opening too (a second start already does this): the keyboard to the page inside, not to the frame,
             // where every key did nothing until a click

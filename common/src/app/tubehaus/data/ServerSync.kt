@@ -1,6 +1,7 @@
 package app.tubehaus.data
 
 import app.tubehaus.engine.HttpError
+import app.tubehaus.engine.InnerTube
 import app.tubehaus.engine.Net
 import app.tubehaus.engine.ServerVideo
 import app.tubehaus.engine.Video
@@ -28,6 +29,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -46,6 +48,14 @@ internal object PersonNet {
     suspend fun post(url: String, body: String, headers: Map<String, String>) = still { Net.post(url, body, headers) }
     private suspend fun still(ask: suspend () -> String) = try { ask() } finally { currentCoroutineContext().ensureActive() }
 }
+
+/** the videos of the server's /yt/home; one it can't read is left out, not all of them */
+internal fun homeVideos(text: String): List<Video> =
+    ((storeJson.parseToJsonElement(text) as? JsonObject)?.get("items") as? JsonArray).orEmpty().mapNotNull { e ->
+        val o = (e as? JsonObject)?.filterValues { it != JsonNull } ?: return@mapNotNull null
+        runCatching { storeJson.decodeFromJsonElement(Meta.serializer(), JsonObject(o)).video() }.getOrNull()
+            ?.takeIf { Watched.isValidVideoId(it.id) }
+    }.distinctBy { it.id }
 
 /**
  * Optional: keeps the library in step with a TubeHaus server (the self-hosted web version), so
@@ -68,7 +78,8 @@ class ServerSync(private val store: Store, private val scope: CoroutineScope,
     private var mutex = Mutex()
     private val kick = Channel<Unit>(Channel.CONFLATED)
 
-    val connected get() = normalize(store.settings.value.server) != null
+    /** a server that keeps this device's library; a public instance only plays the videos ([Settings.serverPublic]) */
+    val connected get() = normalize(store.settings.value.server) != null && !store.settings.value.serverPublic
 
     private var person = Job()
 
@@ -106,14 +117,17 @@ class ServerSync(private val store: Store, private val scope: CoroutineScope,
         }
     }
 
-    private fun savedBase(s: Settings): String? {
+    private fun savedBase(s: Settings): String? = videoBase(s)?.takeUnless { s.serverPublic }
+
+    /** where the videos come from: a public instance too */
+    private fun videoBase(s: Settings): String? {
         val base = normalize(s.server)
         if (base == null && s.server.isNotEmpty()) problem.value = "address"
         return base
     }
 
     private fun useSettings(s: Settings) {
-        val base = savedBase(s).orEmpty()
+        val base = videoBase(s).orEmpty()
         ServerVideo.set(base, s.serverUser, s.serverPass, s.serverToken, ServerVideo.parseHeaders(s.serverHeaders))
         ServerVideo.playVia = s.serverPlayback
         Net.setCustomCerts(s.serverCerts, base)
@@ -202,6 +216,22 @@ class ServerSync(private val store: Store, private val scope: CoroutineScope,
      * resurrection. Returns null on success, or an error code on failure.
      */
     suspend fun setWatched(v: Video, watched: Boolean): String? = forThisPerson { setWatchedNow(v, watched) }
+
+    /**
+     * The account's Home, as the server puts it together for its web page (GET /yt/home, #622): its regular videos, in
+     * its order. Null when it has none: an older server, Personal recommendations off, or no answer.
+     */
+    suspend fun home(): List<Video>? = forThisPerson {
+        val (base, h) = endpoint() ?: return@forThisPerson null
+        try {
+            val text = PersonNet.get("$base/api/p/yt/home?n=200&region=${InnerTube.gl}&hl=${InnerTube.hl}", h)
+            withContext(work) { homeVideos(text) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     private suspend fun setWatchedNow(v: Video, watched: Boolean): String? {
         if (!Watched.isValidVideoId(v.id)) return "badId"
@@ -552,8 +582,23 @@ class ServerSync(private val store: Store, private val scope: CoroutineScope,
             // a web page instead of JSON: not TubeHaus, or a login page the app can't fill in
             ?: return "notTubeHaus"
         if (h["ok"] != JsonPrimitive(true)) return "notTubeHaus"
-        // public instances keep libraries in each visitor's browser, not on the server
-        if (h.at("public").bool) return "public"
+        // a public instance that keeps no libraries (older than 3.1, or without accounts): its account (made on its
+        // website) only lets the videos through, and the library stays on this device; one that keeps its accounts'
+        // libraries syncs as any other server
+        if (h.at("public").bool && !h.at("library_on_server").bool) {
+            if (s.serverToken.isEmpty() && s.serverUser.isEmpty()) return "publicLogin"
+            val who = try {
+                (storeJson.parseToJsonElement(PersonNet.get("$base/api/p/auth/me", headers(s))) as JsonObject)["user"]
+            } catch (e: Exception) {
+                return reason(e)
+            }
+            if (who !is JsonPrimitive || !who.isString) return "login"
+            store.queue.update { emptyList() }
+            store.settings.update { s.copy(serverPublic = true, recHome = false, recLearn = true, recMerged = false, recAccount = null) }
+            RecSync.restore(store)
+            problem.value = ""
+            return null
+        }
         return mutex.withLock {
             try {
                 val who = account(base, s)
@@ -565,7 +610,7 @@ class ServerSync(private val store: Store, private val scope: CoroutineScope,
                 currentCoroutineContext().ensureActive()
                 if (!same) store.music.update { it.copy(sentTo = "") }
                 store.queue.update { q -> if (same) q.filter { it.path.startsWith("/yt/rec") || it.path == "/yt/mstate" || it.path == "/yt/block" || it.path == "/yt/hide" } else emptyList() }
-                store.settings.update { if (same) s else s.copy(recHome = false, recLearn = true, recMerged = false, recAccount = who, blockedSentTo = "", hiddenSentTo = "") }
+                store.settings.update { if (same) s.copy(serverPublic = false) else s.copy(serverPublic = false, recHome = false, recLearn = true, recMerged = false, recAccount = who, blockedSentTo = "", hiddenSentTo = "") }
                 if (!same) RecSync.restore(store)
                 // (one the server can't take now waits, and the account's taste with it: RecSync.pulled)
                 runCatching { flush(base) }
@@ -594,7 +639,7 @@ class ServerSync(private val store: Store, private val scope: CoroutineScope,
 
     /** this device keeps its copy of the library and goes back to being on its own */
     fun disconnect() {
-        store.settings.update { it.copy(server = "", serverUser = "", serverPass = "", serverToken = "", serverHeaders = "", recHome = false, recLearn = true, recMerged = false, recAccount = null, blockedSentTo = "", hiddenSentTo = "") }
+        store.settings.update { it.copy(server = "", serverUser = "", serverPass = "", serverToken = "", serverHeaders = "", serverPublic = false, recHome = false, recLearn = true, recMerged = false, recAccount = null, blockedSentTo = "", hiddenSentTo = "") }
         RecSync.restore(store)
         store.queue.update { emptyList() }
         problem.value = null
