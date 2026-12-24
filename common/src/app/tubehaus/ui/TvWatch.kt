@@ -562,7 +562,7 @@ private fun TvRoundButton(icon: ImageVector, label: String, modifier: Modifier =
     Column(Modifier.width(76.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             modifier.size(54.dp).clip(CircleShape)
-                .background(if (focused) Color.White else if (on) Color(0x4D2DD4BF) else Color(0x33FFFFFF))
+                .background(if (focused) Color.White else if (on) Color(0x4DFF781E) else Color(0x33FFFFFF))
                 .combinedClickable(src, indication = null, onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {

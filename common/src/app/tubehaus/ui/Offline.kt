@@ -248,7 +248,7 @@ fun OfflineDialog(app: AppState, v: Video) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
                 Text(tr("For your own viewing only. Sharing or re-uploading it is your own responsibility."), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
-                // your own downloader app (Seal, YTDLnis...), from the same place as TubeHaus's (Discord: "the button is gone")
+                // your own downloader app (Seal, YTDLnis...), from the same place as TubeBao's (Discord: "the button is gone")
                 if (app.platform.name == "android") TextButton(
                     onClick = { app.offline.asking = null; app.download(v) },
                     modifier = Modifier.padding(top = 4.dp),
@@ -298,7 +298,7 @@ private fun DownloadFolder(app: AppState) {
                     val ok = app.offline.moveTo(picked)
                     folder = app.offline.folder
                     note = if (ok) "" else if (app.offline.progress.isNotEmpty()) tr("Wait until the downloads finish, then try again.")
-                        else tr("TubeHaus can't write to that folder.")
+                        else tr("TubeBao can't write to that folder.")
                 }
             }
         }) { Text(tr("Change")) }

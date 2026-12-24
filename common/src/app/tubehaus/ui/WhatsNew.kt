@@ -46,7 +46,7 @@ fun WhatsNewDialog(app: AppState, notes: List<Remote.Notes>) {
                 items(notes, key = { it.version }) { n ->
                     // focusable: a TV remote moves through the versions, and the list scrolls with it
                     Column(Modifier.fillMaxWidth().focusable().padding(bottom = 16.dp)) {
-                        NoteLines(n.lines, head = "TubeHaus ${n.version}")
+                        NoteLines(n.lines, head = "TubeBao ${n.version}")
                     }
                 }
             }

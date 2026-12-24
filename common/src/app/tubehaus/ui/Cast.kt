@@ -153,7 +153,7 @@ class Casting(private val app: AppState) {
         start(d, viaCaster = true) { c.connect(d) }
     }
 
-    /** the TubeHaus app on another screen, driven through the TubeHaus server (ServerCast) */
+    /** the TubeBao app on another screen, driven through the TubeBao server (ServerCast) */
     fun connect(s: ServerScreen) = start(ServerLink.deviceOf(s), viaCaster = false) { ServerLink(app, s) }
 
     /** a Google Cast link: the platform keeps running meanwhile (Android: a notification) */
@@ -213,7 +213,7 @@ fun CastButton(app: AppState, tint: Color = Color.White, iconSize: Int = 24, pok
     // Settings → Cast button off (#57); still there while something is playing on a TV, to stop it
     if (app.store.settings.value.hideCastButton && app.casting.link == null) return
     val air = app.platform.airplay
-    // TubeHaus on the account's other screens, through the TubeHaus server (ServerCast)
+    // TubeBao on the account's other screens, through the TubeBao server (ServerCast)
     val viaServer = app.serverCast.available && !app.platform.tv
     if (air != null) {
         air(Modifier.size(48.dp))
@@ -235,7 +235,7 @@ fun CastButton(app: AppState, tint: Color = Color.White, iconSize: Int = 24, pok
 @Composable
 fun CastDialog(app: AppState) {
     val c = app.casting
-    // no Google Cast here (the iPhone and iPad): only the TubeHaus screens on the server
+    // no Google Cast here (the iPhone and iPad): only the TubeBao screens on the server
     val caster = c.caster
     val none = remember { MutableStateFlow(emptyList<CastDevice>()) }
     val idle = remember { MutableStateFlow(false) }
@@ -276,12 +276,12 @@ fun CastDialog(app: AppState) {
                         Text(tr("Looking for TVs on this Wi-Fi..."), style = MaterialTheme.typography.bodyMedium)
                     }
                 } else if (caster == null && viaServer.isEmpty()) {
-                    Text(tr("No other TubeHaus found. Open TubeHaus on the TV, connected to the same TubeHaus server."), style = MaterialTheme.typography.bodyMedium)
+                    Text(tr("No other TubeBao found. Open TubeBao on the TV, connected to the same TubeBao server."), style = MaterialTheme.typography.bodyMedium)
                 } else if (caster != null && devices.isEmpty() && viaServer.isEmpty()) {
                     Text(tr("No TVs found. The TV (Chromecast, Google TV or a TV with Cast built in) has to be on the same Wi-Fi as this device."), style = MaterialTheme.typography.bodyMedium)
                 }
                 if (caster != null) Text(
-                    tr("While casting, the video goes to the TV through this device: keep it on the same Wi-Fi, with TubeHaus open."),
+                    tr("While casting, the video goes to the TV through this device: keep it on the same Wi-Fi, with TubeBao open."),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 12.dp),
                 )

@@ -27,20 +27,20 @@ interface Platform {
     val stillScreen: Boolean get() = false
     /** videos can be saved to watch without internet (every app does; a platform without it can say so) */
     val canDownload: Boolean get() = true
-    /** Windows: TubeHaus has an icon by the clock it can stay in (desktop/TrayMenu.kt) */
+    /** Windows: TubeBao has an icon by the clock it can stay in (desktop/TrayMenu.kt) */
     val hasTray: Boolean get() = false
-    /** Windows: TubeHaus can start with Windows, in the tray (desktop/Autostart.kt) */
+    /** Windows: TubeBao can start with Windows, in the tray (desktop/Autostart.kt) */
     val canAutostart: Boolean get() = false
     fun autostartOn(): Boolean = false
     fun setAutostart(on: Boolean): Boolean = false
-    /** new video notifications come while TubeHaus is closed: Android's job scheduler (android/UploadAlerts.kt) */
+    /** new video notifications come while TubeBao is closed: Android's job scheduler (android/UploadAlerts.kt) */
     val notifiesUploads: Boolean get() = false
     val player: VideoPlayer
     /** a picture request whose pixels code can read (Android draws to the GPU by default, which software canvases refuse) */
     fun readableImage(b: coil3.request.ImageRequest.Builder): coil3.request.ImageRequest.Builder = b
     /** Google Cast: the TVs on this Wi-Fi to send videos to (Android, the desktop); null where there is none */
     val caster: Caster? get() = null
-    /** the other TubeHaus apps on this Wi-Fi (ui/Nearby.kt); null where there is none */
+    /** the other TubeBao apps on this Wi-Fi (ui/Nearby.kt); null where there is none */
     val nearby: Nearby? get() = null
     /** the computer: a second, silent player for the video under the pointer (Components.HoverPreview); null elsewhere */
     val previewPlayer: VideoPlayer? get() = null
@@ -93,7 +93,7 @@ interface Platform {
      * can't, and the release page is opened instead.
      */
     fun installUpdate(url: String, progress: (Float) -> Unit, done: (Boolean) -> Unit): Boolean = false
-    /** Android: signed with the release key (TubeHaus-release-*.apk, IzzyOnDroid) rather than the debug key of TubeHaus-*.apk */
+    /** Android: signed with the release key (TubeBao-release-*.apk, IzzyOnDroid) rather than the debug key of TubeBao-*.apk */
     val releaseKey: Boolean get() = false
     /** iPad: the YouTube engine (engine.js) is updated on its own; its version, null elsewhere */
     fun engineVersion(): Int? = null
@@ -145,7 +145,7 @@ interface Platform {
     /** Android: a file saved or removed in a folder of the user's, told to the gallery and music apps (they see it at once) */
     fun mediaChanged(path: String) {}
 
-    /** Android: the system's VPN settings, where a VPN app can leave TubeHaus out (split tunnelling) */
+    /** Android: the system's VPN settings, where a VPN app can leave TubeBao out (split tunnelling) */
     val canVpnSettings: Boolean get() = false
     fun openVpnSettings() {}
 

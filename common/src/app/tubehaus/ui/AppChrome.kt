@@ -48,21 +48,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** The TubeBao mark: a red-orange play screen with a white play triangle and a teal spark */
+/** The TubeBao mark (web/y/icon.svg): a teal house with an arched door and a play triangle in it */
 @Composable
 fun HouseMark(modifier: Modifier = Modifier) {
-    val play = remember { PathParser().parsePathString("M210 176 346 256 210 336z").toPath() }
-    val spark = remember { PathParser().parsePathString("M398 92l14 34 34 14-34 14-14 34-14-34-34-14 34-14z").toPath() }
+    val house = remember { PathParser().parsePathString("M72 244 256 82l184 162h-42v184H114V244z").toPath() }
+    val door = remember { PathParser().parsePathString("M204 428V312a52 52 0 0 1 104 0v116z").toPath() }
+    val play = remember { PathParser().parsePathString("m226 286 58 26-58 26z").toPath() }
     Canvas(modifier) {
-        val s = minOf(size.width, size.height) / 512f
+        // the house spans x 72..440, y 82..428 of the 512 grid
+        val s = minOf(size.width / 368f, size.height / 346f)
         withTransform({
-            translate((size.width - 512f * s) / 2f, (size.height - 512f * s) / 2f)
+            translate((size.width - 368f * s) / 2f, (size.height - 346f * s) / 2f)
             scale(s, s, pivot = Offset.Zero)
+            translate(-72f, -82f)
         }) {
-            drawRoundRect(Color(0xFF10131F), cornerRadius = androidx.compose.ui.geometry.CornerRadius(112f, 112f), size = androidx.compose.ui.geometry.Size(512f, 512f))
-            drawRoundRect(Color(0xFFFF4D2E), topLeft = Offset(96f, 140f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(56f, 56f), size = androidx.compose.ui.geometry.Size(320f, 232f))
+            drawPath(house, Color(0xFFFF781E))
+            drawPath(door, Color(0xFF14283F))
             drawPath(play, Color.White)
-            drawPath(spark, Color(0xFF2DD4BF))
         }
     }
 }
@@ -108,7 +110,7 @@ internal fun OpeningIntro(app: AppState) {
     }
     if (gone) return
     val c = MaterialTheme.colorScheme
-    val accent = Color(0xFF2FD3B8)
+    val accent = Color(0xFFFF8C32)
     Box(
         Modifier.fillMaxSize().graphicsLayer { alpha = (1f - zoom.value * 1.25f).coerceIn(0f, 1f) }.background(c.background)
             // nothing under it takes a tap while it shows
@@ -149,7 +151,7 @@ fun Logo(modifier: Modifier = Modifier) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         // the computer: the house on its dark rounded square, as the app's icon in the taskbar and on the .exe
         val p = LocalPlatform.current
-        if (!p.touch && !p.tv) Box(Modifier.size(28.dp).clip(Round(6.5.dp)).background(Color(0xFF10131F)), contentAlignment = Alignment.Center) {
+        if (!p.touch && !p.tv) Box(Modifier.size(28.dp).clip(Round(6.5.dp)).background(Color(0xFF14283F)), contentAlignment = Alignment.Center) {
             HouseMark(Modifier.fillMaxSize().padding(4.dp))
         }
         else HouseMark(Modifier.size(width = 26.dp, height = 22.dp))

@@ -94,7 +94,7 @@ fun SimpleApp(app: AppState) {
     if (leaving) androidx.compose.material3.AlertDialog(
         onDismissRequest = { leaving = false },
         title = { Text(tr("Exit simple mode?")) },
-        text = { Text(tr("The full TubeHaus comes back. Simple mode can be turned on again in Settings → Display & theme.")) },
+        text = { Text(tr("The full TubeBao comes back. Simple mode can be turned on again in Settings → Display & theme.")) },
         confirmButton = { Button({ leaving = false; app.store.settings.update { it.copy(simple = false) } }) { Text(tr("Exit")) } },
         dismissButton = { OutlinedButton({ leaving = false }) { Text(tr("Stay")) } },
     )

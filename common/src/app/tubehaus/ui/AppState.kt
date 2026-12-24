@@ -68,7 +68,7 @@ sealed interface Screen {
     data object Recommended : Screen
     /** the bell: new uploads from the subscriptions since it was last opened */
     data object Notifications : Screen
-    /** what a paid YouTube plan sells and TubeHaus does for free, each with its switch */
+    /** what a paid YouTube plan sells and TubeBao does for free, each with its switch */
     data object Perks : Screen
 }
 
@@ -147,7 +147,7 @@ class AppState(val platform: Platform, val store: Store, private val parent: App
     /** Home leaves out subscribed channels and what was watched ("New to you", as YouTube's chip) */
     var newToYou by mutableStateOf(store.settings.value.homeStart == 2)
 
-    /** the library shared with a TubeHaus server, when one is connected in Settings */
+    /** the library shared with a TubeBao server, when one is connected in Settings */
     val sync: app.tubehaus.data.ServerSync by lazy { parent?.sync ?: app.tubehaus.data.ServerSync(store, scope) }
     private val watchedBusy = HashSet<String>()
 
@@ -193,15 +193,15 @@ class AppState(val platform: Platform, val store: Store, private val parent: App
             val desktopFile = when { os.startsWith("Windows") -> ".msi"; os.startsWith("Mac") -> mac; else -> null }
             // one release per version (app-v*) carries every platform's file
             // Android: the APK signed with the same key as this one, or the system refuses it
-            // ("App not installed"): TubeHaus-release-*.apk for the release key, TubeHaus-*.apk otherwise
+            // ("App not installed"): TubeBao-release-*.apk for the release key, TubeBao-*.apk otherwise
             val pick: ((String) -> Boolean)? = when {
                 platform.name != "android" -> desktopFile?.let { f -> { n: String -> n.endsWith(f) } }
-                platform.releaseKey -> { n: String -> n.startsWith("TubeHaus-release-") && n.endsWith(".apk") }
-                else -> { n: String -> n.endsWith(".apk") && !n.startsWith("TubeHaus-release-") }
+                platform.releaseKey -> { n: String -> n.startsWith("TubeBao-release-") && n.endsWith(".apk") }
+                else -> { n: String -> n.endsWith(".apk") && !n.startsWith("TubeBao-release-") }
             }
             val r = Remote.newerReleaseWhere("app-v", VERSION, pick)
             if (r != null && (now || r.version != store.settings.value.skipVersion)) update = r
-            else if (!quiet) toast(tr("TubeHaus is up to date"))
+            else if (!quiet) toast(tr("TubeBao is up to date"))
         }
     }
 
@@ -277,7 +277,7 @@ class AppState(val platform: Platform, val store: Store, private val parent: App
     val feed = Feed(store, platform.weak)
     val rec = Recommender(store, feed)
     val near by lazy { NearbyHub(this) }
-    /** send to TV through the connected TubeHaus server */
+    /** send to TV through the connected TubeBao server */
     val serverCast by lazy { ServerCast(this) }
     /** the player in use: this device's own, or a TV's while casting */
     val player by lazy { SwitchPlayer(platform.player, scope) }
@@ -501,7 +501,7 @@ class AppState(val platform: Platform, val store: Store, private val parent: App
         }
     }
 
-    /** a video's link to share: on the TubeHaus server the library syncs with, if there is one (as its web page does), else YouTube's */
+    /** a video's link to share: on the TubeBao server the library syncs with, if there is one (as its web page does), else YouTube's */
     fun videoLink(id: String): String = linkServer()?.let { "$it/watch?v=$id" } ?: "https://youtu.be/$id"
 
     /** the server the library syncs with, as links to it begin; null without one */
@@ -555,7 +555,7 @@ class AppState(val platform: Platform, val store: Store, private val parent: App
         }
         store.settings.update { it.copy(starAsked = true) }
         scope.launch {
-            val r = snackbar.showSnackbar(tr("Enjoying TubeHaus? A star on GitHub helps others find it."), actionLabel = tr("Star"),
+            val r = snackbar.showSnackbar(tr("Enjoying TubeBao? A star on GitHub helps others find it."), actionLabel = tr("Star"),
                 withDismissAction = true, duration = androidx.compose.material3.SnackbarDuration.Long)
             if (r == androidx.compose.material3.SnackbarResult.ActionPerformed) platform.openExternal("https://github.com/biolend83/tubehaus")
         }

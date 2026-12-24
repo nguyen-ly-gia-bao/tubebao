@@ -30,12 +30,12 @@ fun KofiDialog(app: AppState, close: () -> Unit) {
     }
     // the word is in English for every language but Korean, and English in an Arabic app still reads left to right:
     // in a mirrored dialog its full stops would swap ends (#390)
-    val english = tr("Support TubeHaus") == "Support TubeHaus"
+    val english = tr("Support TubeBao") == "Support TubeBao"
     CompositionLocalProvider(LocalLayoutDirection provides if (english) LayoutDirection.Ltr else LocalLayoutDirection.current) {
         AlertDialog(
             onDismissRequest = { seen(later = true) },
-            title = { Text(tr("Support TubeHaus")) },
-            text = { Text(tr("TubeHaus is free, with no ads and no tracking, made by one person. If it's useful to you, a coffee on Ko-fi keeps it going.")) },
+            title = { Text(tr("Support TubeBao")) },
+            text = { Text(tr("TubeBao is free, with no ads and no tracking, made by one person. If it's useful to you, a coffee on Ko-fi keeps it going.")) },
             confirmButton = { Button(onClick = { app.platform.openExternal(KOFI_URL); seen() }) { Text(tr("Support on Ko-fi")) } },
             dismissButton = {
                 TextButton(onClick = { seen(never = true) }) { Text(tr("Don't show again")) }

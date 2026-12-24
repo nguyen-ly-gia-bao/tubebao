@@ -419,7 +419,7 @@ private fun kotlinx.coroutines.CoroutineScope.launchSmart(app: AppState) {
 // ------------------------------------------------------------------ Your benefits
 
 /**
- * Settings → Your benefits: the things a paid YouTube plan sells, which TubeHaus does for free, each
+ * Settings → Your benefits: the things a paid YouTube plan sells, which TubeBao does for free, each
  * with its switch or the way to it. Nothing here needs an account.
  */
 @Composable
