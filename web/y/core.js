@@ -401,10 +401,15 @@ export function chAvatar(v) {
   return s;
 }
 
+// The channel page exception is for its cards only, never for the mini player's recommendations.
+export function videoVisible(v, onChannelPage = false) {
+  if (!v?.id || state.hidden.has(v.id) || (v.short && (settings.calm || settings.hideShorts))) return false;
+  return onChannelPage || !v.authorId || !state.blockedCh[v.authorId];
+}
+
 // kind: grid | row (search results / history) | compact (related videos) | short
 export function card(v, kind = "grid", extra = "") {
-  if (!v || !v.id || state.hidden.has(v.id) || (v.short && (settings.calm || settings.hideShorts))) return "";
-  if (v.authorId && state.blockedCh[v.authorId] && state.route !== "channel") return "";
+  if (!videoVisible(v, state.route === "channel")) return "";
   const href = v.short ? `/shorts/${v.id}` : `/watch?v=${v.id}${extra}`;
   const by = v.authorId ? `<a href="/channel/${esc(v.authorId)}" data-nav class="by" dir="auto">${esc(v.author)}${v.verified ? icon("verified", "vf") : ""}</a>` : `<span class="by" dir="auto">${esc(v.author)}</span>`;
   const more = `<button class="dots" data-menu="${esc(v.id)}" aria-label="${$t("작업 메뉴")}">${icon("more")}</button>`;
@@ -595,6 +600,7 @@ export function videoMenu(anchor, v, ctx = {}) {
     }
     if (a === "block") {
       blockChannel(v.authorId, v.author);
+      ctx.onBlock?.(v.authorId);
       document.querySelectorAll(".card[data-vid]").forEach((c) => { if (c.querySelector(`a.by[href="/channel/${CSS.escape(v.authorId)}"]`)) c.remove(); });
       toast($t("이 채널 영상은 이제 보이지 않아요"), $t("실행취소"), () => { blockChannel(v.authorId, v.author, false); render(); });
     }
@@ -794,7 +800,7 @@ export async function downloadDialog(v) {
 }
 // an audio stream's track, as the server reads it (_atrack): from audioTrack, else from the address's xtags
 // (acont=dubbed:lang=ko, drc=1 = stable volume)
-function atrack(f) {
+export function atrack(f) {
   const x = {};
   try { for (const p of (new URL(f.url, location.href).searchParams.get("xtags") || "").split(":")) { const i = p.indexOf("="); if (i > 0) x[p.slice(0, i)] = p.slice(i + 1); } } catch { }
   const t = f.audioTrack || {};
@@ -855,7 +861,7 @@ export function keysDialog() {
     [$t("k / 스페이스"), $t("재생 / 일시중지")], ["j / l", $t("10초 뒤로 / 앞으로")], ["← / →", $t("5초 뒤로 / 앞으로")],
     ["↑ / ↓", $t("볼륨 5% 올리기 / 내리기")], ["m", $t("음소거")], ["f", $t("전체 화면")], ["t", $t("영화관 모드")], ["i", $t("미니 플레이어")],
     ["c", $t("자막 켜기 / 끄기")], ["0 … 9", $t("영상의 0% … 90% 지점으로")], [", / .", $t("(일시중지 중) 한 프레임 뒤 / 앞")],
-    ["< / >", $t("재생 속도 느리게 / 빠르게")], ["Shift + N / P", $t("다음 / 이전 동영상")], ["Home / End", $t("처음 / 끝으로")], ["/", $t("검색창으로")], ["?", $t("이 단축키 목록")],
+    ["< / >", $t("재생 속도 느리게 / 빠르게")], ["Shift + N / P", $t("다음 / 이전 동영상")], [`${/Mac/.test(navigator.platform) ? "⌥" : "Ctrl"} + → / ←`, $t("다음 / 이전 챕터")], ["Home / End", $t("처음 / 끝으로")], ["/", $t("검색창으로")], ["?", $t("이 단축키 목록")],
   ];
   // right to left each key gets its own left-to-right box, in reading order like the words next to it: in one
   // right-to-left run "< / >" would be mirrored, the key for slower shown as ">"

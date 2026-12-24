@@ -433,6 +433,10 @@ label.tr-lang { display: flex; align-items: center; gap: 8px; }
 .plrow { display: flex; align-items: center; gap: 8px; }
 .plrow .idx { width: 24px; text-align: center; color: var(--fg2); flex: none; }
 .plrow .card { flex: 1; margin: 0; padding: 8px 0; }
+.plrow .pl-who { flex: none; max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg2); font-size: 12px; }
+.pl-person { display: flex; align-items: center; gap: 10px; padding: 8px 0; }
+.pl-person span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.pl-person small { color: var(--fg2); }
 
 /* ------------------------------------------------ feeds, history, you */
 .feedhead { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
@@ -691,6 +695,7 @@ body[data-route="shorts"] { overflow: hidden; }
 .ytp.automuted .ytp-unmute { display: flex; }
 .ytp.mini .ytp-unmute { top: 6px; left: 6px; padding: 4px 10px 4px 6px; font-size: 12px; }
 .ytp-skipbtn .ic { width: 20px; height: 20px; }
+.ytp.mini .ytp-skipbtn { bottom: 10px; padding: 4px 8px; gap: 4px; font-size: 12px; }
 .ytp-top { position: absolute; left: 0; right: 0; top: 0; padding: 14px 20px 40px; background: linear-gradient(rgba(0,0,0,.6), transparent); z-index: 9; opacity: 0; transition: opacity .2s; pointer-events: none; display: none; }
 .ytp.fs .ytp-top { display: block; padding-top: calc(14px + var(--sat)); }
 .ytp.ctl .ytp-top { opacity: 1; }
@@ -851,6 +856,9 @@ body[data-route="shorts"] { overflow: hidden; }
   .w-secondary { width: auto; padding: 0 12px; }
   .w-info, .w-comments { padding: 0 12px; }
   .w-slot { max-height: none; }
+  /* the player is screen-wide here: scale(1.1) pushed the ambient glow 5% past both edges and iOS Safari let
+     the page slide sideways (overflow-x on html does not stop it there). The blur alone still spreads it sideways. */
+  #ambient { transform: scaleY(1.1); }
   body[data-route="watch"] .w-playerbox { position: sticky; top: var(--mast); z-index: 60; }
   .w-desc { padding-left: 0; }
   .filters { grid-template-columns: repeat(3, 1fr); }
@@ -867,6 +875,12 @@ body[data-route="shorts"] { overflow: hidden; }
   #mguide { display: none; }
   body #bnav { display: flex; }   /* the base #bnav rule further down hides it */
   .m-center { display: none; margin: 0; }
+  /* a long server name (HT_NAME) pushed the account button past the right edge: the name gives way instead */
+  .m-start { flex: 0 1 auto; min-width: 0; }
+  .m-start > .ib, .logo-ic, .logo sup { flex: none; }
+  .logo { min-width: 0; overflow: hidden; }
+  .logo span { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .logo-ic.logo-own { flex: 0 1 auto; min-width: 0; }   /* a wide HT_LOGO shrinks too, once the name is gone */
   #msearch { display: inline-flex; }
   body.msearch .m-start, body.msearch .m-end { display: none; }
   body.msearch .m-center { display: flex; flex: 1; }
@@ -1737,6 +1751,9 @@ label.sx-row { cursor: pointer; }
 .sx-acct > .sx-tx { flex: 1 0 auto; }
 /* a wide choice (five themes) goes under its title instead of squeezing it */
 .sx-row.wide { flex-wrap: wrap; }
+.sx-row.rec-prefs { flex-wrap: wrap; }
+.rec-prefs .sx-tx { flex: 1 1 280px; }
+.rec-prefs .rec-languages { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .sx-row.wide > .sx-tx { flex: 1 0 auto; }
 .sx-row.wide .sx-seg { flex-wrap: wrap; max-width: 100%; }
 @media (max-width: 640px) { .sx-row.wide .sx-seg label { flex: 1 1 30%; } }
