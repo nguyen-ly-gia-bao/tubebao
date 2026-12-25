@@ -219,10 +219,10 @@ class AppState(val platform: Platform, val store: Store, private val parent: App
             // ("App not installed"): TubeBao-release-*.apk for the release key, TubeBao-*.apk otherwise
             val pick: ((String) -> Boolean)? = when {
                 platform.name != "android" -> desktopFile?.let { f -> { n: String -> n.endsWith(f) } }
-                platform.releaseKey -> { n: String -> n.startsWith("TubeBao-release-") && n.endsWith(".apk") }
-                else -> { n: String -> n.endsWith(".apk") && !n.startsWith("TubeBao-release-") }
+                platform.releaseKey -> { n: String -> n == "TubeBao.apk" }
+                else -> { n: String -> n == "TubeBao.apk" }
             }
-            val r = Remote.newerReleaseWhere("app-v", VERSION, pick)
+            val r = Remote.newerReleaseWhere("tubebao-", VERSION, pick)
             if (r != null && (now || r.version != store.settings.value.skipVersion)) update = r
             else if (!quiet) toast(tr("TubeBao is up to date"))
         }
