@@ -3,7 +3,7 @@ name: build
 on:
   # this branch's own builds: app releases are tagged app-v* (v* belongs to the server)
   push:
-    branches: [android-app, windows-app]
+    branches: [android-app, windows-app, beta-tizen-ui]
     # app-v*: one release per version with every platform's file (the APK is signed and
     # uploaded by hand); desktop-v*: only the bridge for desktop apps up to 0.3.6, which look there
     tags: ["app-v*", "desktop-v*"]
