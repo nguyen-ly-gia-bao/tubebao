@@ -244,7 +244,7 @@ fun TvApp(app: AppState) {
     }
 }
 
-private val RAIL = 84.dp
+private val RAIL = 96.dp
 
 /** where a menu item goes: Search with a search open goes back to that search, as the other items go back to their
  *  page as it was, not to an empty box (each page is its own now, so an empty Search would start over) */
@@ -269,7 +269,7 @@ private fun TvPage(title: String?, content: @Composable () -> Unit) {
  */
 @Composable
 internal fun TvRail(app: AppState, root: Screen?, req: FocusRequester, open: Boolean, onFocus: (Boolean) -> Unit, toContent: () -> Unit) {
-    val width by animateDpAsState(if (open) 248.dp else RAIL, tween(Motion.MEDIUM, easing = Motion.standard))
+    val width by animateDpAsState(if (open) 284.dp else RAIL, tween(Motion.MEDIUM, easing = Motion.standard))
     val tabs = tvTabs(app)
     val selected = tabs.indexOfFirst { t ->
         when (val s = t.screen) {
@@ -297,7 +297,7 @@ internal fun TvRail(app: AppState, root: Screen?, req: FocusRequester, open: Boo
         Column(Modifier.fillMaxHeight().padding(vertical = 20.dp, horizontal = 14.dp)) {
             Row(Modifier.height(48.dp).padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 HouseMark(Modifier.size(30.dp))
-                if (open) Text("TubeBao", fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 12.dp))
+                if (open) Text("TubeBao Beta", fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 12.dp))
             }
             Spacer(Modifier.height(16.dp))
             // the tabs scroll on a short screen (a 720p TV), so Settings under them always stays on it
@@ -336,7 +336,7 @@ private fun RailItem(icon: Symbol, label: String, selected: Boolean, open: Boole
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     Row(
-        modifier.padding(vertical = 2.dp).height(44.dp).fillMaxWidth()
+        modifier.padding(vertical = 2.dp).height(54.dp).fillMaxWidth()
             .clip(Round(22.dp))
             .background(if (focused) Color.White else Color.Transparent)
             .clickable(src, indication = null, onClick = onClick)
@@ -348,7 +348,7 @@ private fun RailItem(icon: Symbol, label: String, selected: Boolean, open: Boole
             else Icon(if (selected || focused) icon.fill else icon.outline, label, Modifier.size(24.dp), tint = fg)
         }
         if (open) Text(
-            label, color = fg, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            label, color = fg, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, modifier = Modifier.padding(start = 18.dp),
         )
         else if (selected) Box(Modifier.padding(start = 2.dp).size(5.dp).clip(CircleShape).background(Teal))

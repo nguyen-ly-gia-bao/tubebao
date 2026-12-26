@@ -111,7 +111,7 @@ internal fun TvCard(
     ) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-                .let { if (focused) it.border(3.dp, Color.White, Round(12.dp)) else it },
+                .let { if (focused) it.border(4.dp, Color(0xFFFF781E), Round(16.dp)) else it },
         ) {
             if (app.store.settings.value.hideThumbs) {
                 val (_, watched) = rememberWatchUi(app, v.id)
@@ -124,7 +124,7 @@ internal fun TvCard(
             Box(Modifier.align(Alignment.BottomEnd).size(0.dp)) { VideoMenu(v, app, openState = menu) }
         }
         Text(
-            titleOf(v, app), fontSize = 14.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            titleOf(v, app), fontSize = 17.sp, lineHeight = 21.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
             fontWeight = FontWeight.Medium,
             color = if (focused) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f),
             modifier = Modifier.padding(top = 10.dp),
@@ -151,7 +151,7 @@ private fun TvMoreTile(label: String, width: Dp, onClick: () -> Unit) {
     }
 }
 
-private val CARD = 214.dp
+private val CARD = 286.dp
 
 /** a titled row of cards */
 @Composable
@@ -162,7 +162,7 @@ internal fun TvShelf(
     val items = items.distinctBy { it.id }
     if (items.isEmpty()) return
     Column(modifier.fillMaxWidth()) {
-        Text(title, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = TV_EDGE, bottom = 12.dp))
+        Text(title, fontSize = 24.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = TV_EDGE, bottom = 12.dp))
         // the focused card sits where the row's title starts, the first one too
         TvPinned(lead = TV_EDGE) {
             LazyRow(
@@ -380,7 +380,7 @@ private fun TvHeroText(app: AppState, v: Video, modifier: Modifier) {
             Text(v.author, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Text(
-            titleOf(v, app), fontSize = 30.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            titleOf(v, app), fontSize = 36.sp, lineHeight = 42.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 10.dp),
         )
         val meta = listOf(v.subline(app.store.settings.value.calm, withAuthor = false), if (v.live) tr("LIVE") else duration(v.lengthSec))
@@ -395,14 +395,14 @@ private fun TvSearchPill(app: AppState, modifier: Modifier) {
     val src = remember { MutableInteractionSource() }
     val focused by src.collectIsFocusedAsState()
     Row(
-        modifier.height(44.dp).widthIn(min = 260.dp).clip(Round(22.dp))
+        modifier.height(58.dp).widthIn(min = 360.dp).clip(Round(22.dp))
             .background(if (focused) Color.White else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f))
             .combinedClickable(src, indication = null) { app.go(Screen.Search()) }
             .padding(horizontal = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Sym.Search.outline, null, Modifier.size(22.dp), tint = if (focused) Color.Black else MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(tr("Search"), fontSize = 15.sp, color = if (focused) Color.Black else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 12.dp))
+        Text(tr("Search"), fontSize = 18.sp, color = if (focused) Color.Black else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 12.dp))
     }
 }
 

@@ -23,8 +23,8 @@ android {
         val sabrOnly = (findProperty("sabrOnly") ?: "false").toString()
         manifestPlaceholders["sabrOnly"] = sabrOnly
         // the test build installs beside the real app: its own id and name
-        manifestPlaceholders["appLabel"] = if (sabrOnly == "true") "TubeBao-test" else "TubeBao"
-        if (sabrOnly == "true") applicationIdSuffix = ".test"
+        manifestPlaceholders["appLabel"] = "TubeBao Beta"
+        applicationIdSuffix = ".beta"
         // -Parm64=true: an APK for 64-bit ARM phones only (most phones; much smaller)
         if (findProperty("arm64") == "true") ndk.abiFilters += "arm64-v8a"
     }
