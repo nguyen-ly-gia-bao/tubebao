@@ -296,7 +296,7 @@ fun ItemGrid(
     // the large rows' picture shrinks with the window, so a narrow one still leaves room for the title
     val bigThumb = when { maxWidth > 900.dp -> 360.dp; maxWidth > 640.dp -> 246.dp; else -> 168.dp }
     LazyVerticalGrid(
-        columns = if (big) GridCells.Fixed(1) else if (rows) GridCells.Adaptive(560.dp) else if (tv) GridCells.Fixed(4)
+        columns = if (big) GridCells.Fixed(1) else if (rows) GridCells.Adaptive(560.dp) else if (tv) GridCells.Fixed(3)
             else if (look == 3 && !app.desk) GridCells.Adaptive(330.dp) else if (LocalMid.current) GridCells.Adaptive(280.dp) else GridCells.Adaptive(320.dp),
         state = state,
         // a computer: a scroll bar to drag, for those who'd rather not wheel (#371)

@@ -97,7 +97,7 @@ internal fun TvCard(
     if (app.dismissed(v)) return
     val src = remember { MutableInteractionSource() }
     val focused by src.collectIsFocusedAsState()
-    val grow by animateFloatAsState(if (focused) 1.08f else 1f, tween(Motion.SHORT, easing = Motion.standard))
+    val grow by animateFloatAsState(if (focused) 1.12f else 1f, tween(Motion.SHORT, easing = Motion.standard))
     val menu = remember { mutableStateOf(false) }
     val calm = app.store.settings.value.calm
     LaunchedEffect(focused) { if (focused) onFocus() }
@@ -111,7 +111,7 @@ internal fun TvCard(
     ) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-                .let { if (focused) it.border(4.dp, Color(0xFFFF781E), Round(16.dp)) else it },
+                .let { if (focused) it.border(5.dp, Color(0xFFFF781E), Round(16.dp)) else it },
         ) {
             if (app.store.settings.value.hideThumbs) {
                 val (_, watched) = rememberWatchUi(app, v.id)
@@ -124,13 +124,13 @@ internal fun TvCard(
             Box(Modifier.align(Alignment.BottomEnd).size(0.dp)) { VideoMenu(v, app, openState = menu) }
         }
         Text(
-            titleOf(v, app), fontSize = 17.sp, lineHeight = 21.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            titleOf(v, app), fontSize = 20.sp, lineHeight = 25.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
             fontWeight = FontWeight.Medium,
             color = if (focused) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f),
             modifier = Modifier.padding(top = 10.dp),
         )
         Text(
-            v.subline(calm), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            v.subline(calm), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp),
         )
     }
@@ -151,7 +151,7 @@ private fun TvMoreTile(label: String, width: Dp, onClick: () -> Unit) {
     }
 }
 
-private val CARD = 286.dp
+private val CARD = 380.dp
 
 /** a titled row of cards */
 @Composable
@@ -162,7 +162,7 @@ internal fun TvShelf(
     val items = items.distinctBy { it.id }
     if (items.isEmpty()) return
     Column(modifier.fillMaxWidth()) {
-        Text(title, fontSize = 24.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = TV_EDGE, bottom = 12.dp))
+        Text(title, fontSize = 28.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = TV_EDGE, bottom = 12.dp))
         // the focused card sits where the row's title starts, the first one too
         TvPinned(lead = TV_EDGE) {
             LazyRow(
@@ -328,9 +328,9 @@ fun TvHome(app: AppState) {
     }
     val first = remember { FocusRequester() }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val heroH = maxHeight * 0.48f
+        val heroH = maxHeight * 0.54f
         // the chosen video's picture, large behind the top of the page
-        if (shown != null) Crossfade(shown.id, Modifier.align(Alignment.TopEnd).fillMaxWidth(0.72f).height(maxHeight * 0.66f), animationSpec = tween(if (weak) 0 else Motion.LONG)) { id ->
+        if (shown != null) Crossfade(shown.id, Modifier.align(Alignment.TopEnd).fillMaxWidth(0.82f).height(maxHeight * 0.76f), animationSpec = tween(if (weak) 0 else Motion.LONG)) { id ->
             Box(Modifier.fillMaxSize()) {
                 AsyncImage("https://i.ytimg.com/vi/$id/hqdefault.jpg", null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 // the 1280x720 one only where memory allows: on a small stick each is 3.7 MB decoded
@@ -338,15 +338,25 @@ fun TvHome(app: AppState) {
             }
         }
         val bg = MaterialTheme.colorScheme.background
-        Box(Modifier.align(Alignment.TopEnd).fillMaxWidth(0.72f).height(maxHeight * 0.66f)
+        Box(Modifier.align(Alignment.TopEnd).fillMaxWidth(0.82f).height(maxHeight * 0.76f)
             .background(Brush.horizontalGradient(0f to bg, 0.38f to bg.copy(alpha = 0.55f), 1f to Color.Transparent)))
-        Box(Modifier.align(Alignment.TopEnd).fillMaxWidth(0.72f).height(maxHeight * 0.66f)
+        Box(Modifier.align(Alignment.TopEnd).fillMaxWidth(0.82f).height(maxHeight * 0.76f)
             .background(Brush.verticalGradient(0.45f to Color.Transparent, 1f to bg)))
         Column(Modifier.fillMaxSize()) {
             // the chosen video's details
             Box(Modifier.fillMaxWidth().height(heroH)) {
-                if (shown != null) TvHeroText(app, shown, Modifier.align(Alignment.BottomStart).padding(start = TV_EDGE, bottom = 18.dp).widthIn(max = 520.dp))
+                if (shown != null) TvHeroText(app, shown, Modifier.align(Alignment.BottomStart).padding(start = TV_EDGE, bottom = 18.dp).widthIn(max = 640.dp))
                 TvSearchPill(app, Modifier.align(Alignment.TopStart).padding(start = TV_EDGE, top = 22.dp))
+                // Tizen-like preview strip: a few upcoming videos beside the focused preview
+                val previewNext = shelves.firstOrNull()?.second?.filter { it.id != shown?.id }?.take(3).orEmpty()
+                if (previewNext.isNotEmpty()) Row(Modifier.align(Alignment.BottomEnd).padding(end = TV_EDGE, bottom = 18.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    previewNext.forEach { pv ->
+                        Column(Modifier.width(220.dp)) {
+                            AsyncImage("https://i.ytimg.com/vi/${pv.id}/hqdefault.jpg", null, Modifier.fillMaxWidth().aspectRatio(16f/9f).clip(Round(12.dp)), contentScale = ContentScale.Crop)
+                            Text(titleOf(pv, app), fontSize = 14.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+                        }
+                    }
+                }
             }
             // a row comes up to the top with its title still showing
             TvPinned(lead = 44.dp) {
@@ -380,7 +390,7 @@ private fun TvHeroText(app: AppState, v: Video, modifier: Modifier) {
             Text(v.author, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Text(
-            titleOf(v, app), fontSize = 36.sp, lineHeight = 42.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            titleOf(v, app), fontSize = 44.sp, lineHeight = 50.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 10.dp),
         )
         val meta = listOf(v.subline(app.store.settings.value.calm, withAuthor = false), if (v.live) tr("LIVE") else duration(v.lengthSec))
