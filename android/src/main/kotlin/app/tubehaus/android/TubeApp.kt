@@ -59,7 +59,7 @@ class TubeApp : Application() {
             runCatching {
                 val dir = File(filesDir, "tubehaus").apply { mkdirs() }
                 File(dir, "crash.txt").writeText(
-                    "TubeHaus ${app.tubehaus.ui.VERSION} · Android ${Build.VERSION.RELEASE} (${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}\n" +
+                    "TubeBao ${platform.appVersion} · Android ${Build.VERSION.RELEASE} (${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}\n" +
                         "thread ${t.name}\n" + e.stackTraceToString().take(12_000),
                 )
             }
@@ -77,6 +77,7 @@ private const val RELEASE_KEY_SHA256 = "2d827d6ab148e56e3b45d6b84ec6e7cf8e36a4c6
 
 class AndroidPlatform(private val app: Application) : Platform {
     override val name = "android"
+    override val appVersion: String get() = runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.5"
     override val notifiesUploads: Boolean get() = !tv
     override fun readableImage(b: coil3.request.ImageRequest.Builder) = b.allowHardware(false)
 
@@ -334,7 +335,7 @@ class AndroidPlatform(private val app: Application) : Platform {
     }
 
     /** downloads the APK into the cache and hands it to the system installer (same signing key, so it updates in place) */
-    override fun installUpdate(url: String, progress: (Float) -> Unit, done: (Boolean) -> Unit): Boolean {
+    override fun installUpdate(url: String, expectedVersion: String, progress: (Float) -> Unit, done: (Boolean) -> Unit): Boolean {
         val main = Handler(Looper.getMainLooper())
         Thread {
             val ok = runCatching {
@@ -359,6 +360,14 @@ class AndroidPlatform(private val app: Application) : Platform {
                         }
                     }
                 }
+                // verify downloaded APK really is the promised newer version before installer; no fake success
+                val info = app.packageManager.getPackageArchiveInfo(apk.absolutePath, 0) ?: error("bad apk")
+                require(info.packageName == app.packageName) { "wrong package" }
+                val dlVersion = info.versionName ?: error("no version")
+                if (expectedVersion.isNotBlank()) require(dlVersion == expectedVersion) { "version mismatch $dlVersion != $expectedVersion" }
+                val curCode = app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode
+                @Suppress("DEPRECATION") val dlCode = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+                require(dlCode > curCode) { "not newer" }
                 val uri = FileProvider.getUriForFile(app, app.packageName + ".updates", apk)
                 main.post { progress(1f) }
                 app.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")

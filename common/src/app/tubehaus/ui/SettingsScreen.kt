@@ -79,7 +79,7 @@ val UNDER_PARTS = listOf(
     "description" to "Description",
 )
 
-const val VERSION = "1.2"
+// VERSION removed: use app.platform.appVersion (installed versionName, from gradle app.version)
 
 /** Settings' categories, as cards on its first page: key, icon, title, what is inside */
 private class Cat(val key: String, val icon: Symbol, val title: String, val sub: String)
@@ -1010,14 +1010,14 @@ private fun SettingsRows(
                 val log = Diag.text()
                 if (log.isEmpty()) app.toast(tr("No errors so far"))
                 else {
-                    clip.setText(androidx.compose.ui.text.AnnotatedString("TubeBao $VERSION · ${app.platform.name}\n$log"))
+                    clip.setText(androidx.compose.ui.text.AnnotatedString("TubeBao ${app.platform.appVersion} · ${app.platform.name}\n$log"))
                     app.toast(tr("Copied"))
                 }
             }
         }
         r.row("about", tr("What's new") + " changelog") { SItem(tr("What's new"), tr("What changed in the last versions")) { app.showWhatsNew() } }
         r.row("about", "TubeBao version") {
-            SItem("TubeBao $VERSION",
+            SItem("TubeBao ${app.platform.appVersion}",
                 if (RecSync.on(s)) tr("It talks to YouTube directly, with no tracking. Your library and recommendations are shared only with your own TubeBao server, and Home is still worked out on this device.")
                 else tr("Everything happens on this device: it talks to YouTube directly, with no TubeBao server, no account and no tracking. Your library and recommendations never leave it.")) {
                 app.platform.openExternal("https://github.com/biolend83/tubehaus/tree/android-app")

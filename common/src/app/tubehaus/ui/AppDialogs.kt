@@ -40,7 +40,7 @@ internal fun UpdateDialog(app: AppState, r: app.tubehaus.engine.Remote.Release) 
         title = { Text(tr("TubeBao {v} is out").replace("{v}", r.version)) },
         text = {
             Column {
-                Text(tr("You have {v}.").replace("{v}", VERSION) + " " + tr(r.download?.let { "Download it and install it over this one; your library stays." } ?: "Pick the file for your system on the release page."))
+                Text(tr("You have {v}.").replace("{v}", app.platform.appVersion) + " " + tr(r.download?.let { "Download it and install it over this one; your library stays." } ?: "Pick the file for your system on the release page."))
                 if (r.notes.isNotEmpty()) {
                     Text(tr("What's new"), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 14.dp, bottom = 6.dp))
                     // focusable: a TV remote can reach the notes and scroll them
@@ -56,7 +56,7 @@ internal fun UpdateDialog(app: AppState, r: app.tubehaus.engine.Remote.Release) 
         confirmButton = {
             TextButton(enabled = got == null, modifier = Modifier.focusRequester(first), onClick = {
                 val url = r.download
-                val inApp = url != null && app.platform.installUpdate(url, { got = it }) { ok ->
+                val inApp = url != null && app.platform.installUpdate(url, r.version, { got = it }) { ok ->
                     if (ok) app.update = null else { failed = true; app.platform.openExternal(r.page); app.update = null }
                 }
                 if (inApp) got = 0f else { app.platform.openExternal(url ?: r.page); app.update = null }

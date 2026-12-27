@@ -15,6 +15,8 @@ import okio.Path
 /** What each platform (Android, the desktop, iOS) supplies; everything else is shared. */
 interface Platform {
     val name: String               // "android" / "desktop" / "ios"
+    /** installed version (single source: gradle app.version -> Android versionName); never hardcode elsewhere */
+    val appVersion: String get() = "1.5"
     val dataDir: Path
     val cacheDir: Path
     /** Available on desktops where the window can share GPU textures with the player. */
@@ -94,7 +96,7 @@ interface Platform {
      * Downloads [url] (an app update) and opens the system installer; false when this platform
      * can't, and the release page is opened instead.
      */
-    fun installUpdate(url: String, progress: (Float) -> Unit, done: (Boolean) -> Unit): Boolean = false
+    fun installUpdate(url: String, expectedVersion: String = "", progress: (Float) -> Unit, done: (Boolean) -> Unit): Boolean = false
     /** Android: signed with the release key (TubeBao-release-*.apk, IzzyOnDroid) rather than the debug key of TubeBao-*.apk */
     val releaseKey: Boolean get() = false
     /** iPad: the YouTube engine (engine.js) is updated on its own; its version, null elsewhere */
