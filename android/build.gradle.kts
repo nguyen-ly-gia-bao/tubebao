@@ -142,7 +142,7 @@ val genIconDir = layout.projectDirectory.dir("src/main/res")
 val generatePhoneIcon by tasks.registering {
     val banner = file("src/main/res/drawable-xhdpi/tv_banner.png")
     inputs.file(banner)
-    outputs.files(file("src/main/res/drawable-nodpi/ic_launcher_img.png"), file("src/main/res/mipmap-xxxhdpi/ic_launcher.png"))
+    outputs.files(file("src/main/res/drawable-nodpi/ic_launcher_img.png"))
     doLast {
         val src = javax.imageio.ImageIO.read(banner)
         val crop = src.getSubimage(312, 12, 656, 656)
@@ -151,7 +151,7 @@ val generatePhoneIcon by tasks.registering {
             setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR)
             drawImage(crop, 0, 0, 512, 512, null); dispose()
         }
-        listOf("drawable-nodpi/ic_launcher_img.png", "mipmap-xxxhdpi/ic_launcher.png").forEach { p ->
+        listOf("drawable-nodpi/ic_launcher_img.png").forEach { p ->
             val f = genIconDir.file(p).asFile; f.parentFile.mkdirs()
             javax.imageio.ImageIO.write(out, "png", f)
         }
