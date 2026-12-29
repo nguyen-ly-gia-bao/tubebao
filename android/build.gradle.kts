@@ -141,17 +141,11 @@ dependencies {
 abstract class GeneratePhoneIcon : DefaultTask() {
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
     @TaskAction fun generate() {
-        val banner = File(project.projectDir, "src/main/res/drawable-xhdpi/tv_banner.png")
-        val src = javax.imageio.ImageIO.read(banner)
-        val crop = src.getSubimage(312, 12, 656, 656)
-        val out = java.awt.image.BufferedImage(512, 512, java.awt.image.BufferedImage.TYPE_INT_RGB)
-        out.createGraphics().apply {
-            setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR)
-            drawImage(crop, 0, 0, 512, 512, null); dispose()
-        }
+        val b64 = File(project.projectDir, "ic_launcher_b64.txt").readText().replace("\n", "").replace("\r", "")
+        val bytes = java.util.Base64.getDecoder().decode(b64)
         listOf("drawable-nodpi/ic_launcher_img.png", "mipmap-xxxhdpi/ic_launcher.png").forEach { p ->
             val f = outputDir.file(p).get().asFile; f.parentFile.mkdirs()
-            javax.imageio.ImageIO.write(out, "png", f)
+            f.writeBytes(bytes)
         }
     }
 }
