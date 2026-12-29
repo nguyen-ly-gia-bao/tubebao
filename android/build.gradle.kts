@@ -137,13 +137,11 @@ dependencies {
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.2.0")
 }
 
-// Phone icon: crop the original cat logo (center of tv_banner) at build time, never redraw it.
-val genIconDir = layout.projectDirectory.dir("src/main/res")
-val generatePhoneIcon by tasks.registering {
-    val banner = file("src/main/res/drawable-xhdpi/tv_banner.png")
-    inputs.file(banner)
-    outputs.files(file("src/main/res/drawable-nodpi/ic_launcher_img.png"), file("src/main/res/mipmap-xxxhdpi/ic_launcher.png"))
-    doLast {
+
+abstract class GeneratePhoneIcon : DefaultTask() {
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+    @TaskAction fun generate() {
+        val banner = File(project.projectDir, "src/main/res/drawable-xhdpi/tv_banner.png")
         val src = javax.imageio.ImageIO.read(banner)
         val crop = src.getSubimage(312, 12, 656, 656)
         val out = java.awt.image.BufferedImage(512, 512, java.awt.image.BufferedImage.TYPE_INT_RGB)
@@ -152,12 +150,14 @@ val generatePhoneIcon by tasks.registering {
             drawImage(crop, 0, 0, 512, 512, null); dispose()
         }
         listOf("drawable-nodpi/ic_launcher_img.png", "mipmap-xxxhdpi/ic_launcher.png").forEach { p ->
-            val f = genIconDir.file(p).asFile; f.parentFile.mkdirs()
+            val f = outputDir.file(p).get().asFile; f.parentFile.mkdirs()
             javax.imageio.ImageIO.write(out, "png", f)
         }
     }
 }
-tasks.named("preBuild") { dependsOn(generatePhoneIcon) }
-tasks.configureEach {
-    if ((name.contains("Merge") || name.contains("Process")) && name.contains("Resources")) dependsOn(generatePhoneIcon)
+val generatePhoneIcon = tasks.register<GeneratePhoneIcon>("generatePhoneIcon") {
+    outputDir.set(layout.buildDirectory.dir("generated/iconRes"))
+}
+androidComponents.onVariants { variant ->
+    variant.sources.res?.addGeneratedSourceDirectory(generatePhoneIcon, GeneratePhoneIcon::outputDir)
 }
