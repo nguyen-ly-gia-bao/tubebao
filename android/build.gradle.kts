@@ -1,3 +1,5 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -142,7 +144,7 @@ abstract class GeneratePhoneIcon : DefaultTask() {
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
     @TaskAction fun generate() {
         val b64 = File(project.projectDir, "ic_launcher_b64.txt").readText().replace("\n", "").replace("\r", "")
-        val bytes = java.util.Base64.getDecoder().decode(b64)
+        val bytes = Base64.getDecoder().decode(b64)
         listOf("drawable-nodpi/ic_launcher_img.png", "mipmap-xxxhdpi/ic_launcher.png").forEach { p ->
             val f = outputDir.file(p).get().asFile; f.parentFile.mkdirs()
             f.writeBytes(bytes)
