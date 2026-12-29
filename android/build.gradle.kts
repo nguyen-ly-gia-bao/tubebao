@@ -158,3 +158,6 @@ val generatePhoneIcon by tasks.registering {
     }
 }
 tasks.named("preBuild") { dependsOn(generatePhoneIcon) }
+tasks.configureEach {
+    if ((name.contains("Merge") || name.contains("Process")) && name.contains("Resources")) dependsOn(generatePhoneIcon)
+}
