@@ -136,3 +136,26 @@ dependencies {
     implementation("com.squareup.okio:okio:3.10.2")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.2.0")
 }
+
+// Phone icon: crop the original cat logo (center of tv_banner) at build time, never redraw it.
+val genIconDir = layout.buildDirectory.dir("generated/iconRes")
+val generatePhoneIcon by tasks.registering {
+    val banner = file("src/main/res/drawable-xhdpi/tv_banner.png")
+    inputs.file(banner)
+    outputs.dir(genIconDir)
+    doLast {
+        val src = javax.imageio.ImageIO.read(banner)
+        val crop = src.getSubimage(312, 12, 656, 656)
+        val out = java.awt.image.BufferedImage(512, 512, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        out.createGraphics().apply {
+            setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+            drawImage(crop, 0, 0, 512, 512, null); dispose()
+        }
+        listOf("drawable-nodpi/ic_launcher_img.png", "mipmap-xxxhdpi/ic_launcher.png").forEach { p ->
+            val f = genIconDir.get().file(p).asFile; f.parentFile.mkdirs()
+            javax.imageio.ImageIO.write(out, "png", f)
+        }
+    }
+}
+android.sourceSets["main"].res.srcDir(genIconDir)
+tasks.named("preBuild") { dependsOn(generatePhoneIcon) }
