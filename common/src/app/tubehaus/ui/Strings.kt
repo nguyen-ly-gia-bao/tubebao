@@ -15794,6 +15794,7 @@ private val VI by lazy { mapOf(
     "Back" to "Quay lại",
     "Forward" to "Chuyển tiếp",
     "Background play" to "Phát trong nền",
+    "Keep playing when you leave" to "Chạy ngầm khi thoát",
     "Best available" to "Tốt nhất hiện có",
     "CSV subscriptions (YouTube / Google Takeout format)" to "Đăng ký dạng CSV (định dạng YouTube / Google Takeout)",
     "Calm mode" to "Chế độ yên tĩnh",

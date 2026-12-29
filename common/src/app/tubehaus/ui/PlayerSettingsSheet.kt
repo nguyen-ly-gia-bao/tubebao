@@ -96,6 +96,14 @@ internal fun ColumnScope.SettingsPages(app: AppState, pageState: androidx.compos
                 }
             }
             SheetRow(Sym.Replay.outline, tr("Loop video"), tr(if (pb.loop) "On" else "Off")) { pb.loopVideo(!pb.loop); dismiss() }
+            // keep the sound going after leaving the video, or stop it on exit (like TizenTube)
+            if (app.platform.name == "android") {
+                val bg = app.store.settings.state.collectAsState().value.backgroundPlay
+                SheetRow(Sym.Pip.outline, tr("Keep playing when you leave"), tr(if (bg) "On" else "Off")) {
+                    app.store.settings.update { it.copy(backgroundPlay = !bg) }
+                    if (bg) app.player.pause()
+                }
+            }
             // the sound alone: the picture isn't loaded at all (#240)
             if (!pb.music && pb.stream?.audio?.isNotEmpty() == true) SheetRow(Sym.Music.outline, tr("Audio only"), tr(if (pb.soundOnly) "On" else "Off")) { pb.setAudioOnly(!pb.soundOnly); dismiss() }
             SheetRow(Sym.SwapVert.outline, tr("A-B repeat"), when {

@@ -2,6 +2,7 @@ package app.tubehaus.android
 
 import app.tubehaus.engine.Diag
 import app.tubehaus.ui.Quiet
+import app.tubehaus.ui.Streams
 import android.app.UiModeManager
 import android.content.Context
 import android.content.pm.PackageManager
@@ -379,6 +380,12 @@ class AndroidPlayer(private val ctx: Context) : VideoPlayer {
                 // refused past the start (YouTube cuts token-free streams off): the fresh links below come the SABR way
                 (error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.let { e ->
                     if (e.responseCode == 403) YouTube.streamCut(e.dataSpec.uri.toString(), e.dataSpec.position)
+                    // an expired/refused link (403/410) must never be served from the stream cache again:
+                    // forget it so recovery (and any reopen) asks YouTube for fresh links at once
+                    if (e.responseCode == 403 || e.responseCode == 410) {
+                        Streams.forget(s.id)
+                        recovering?.cancel(); recovering = null
+                    }
                 }
                 // a live stream fallen out of its window: back to the live edge
                 if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
