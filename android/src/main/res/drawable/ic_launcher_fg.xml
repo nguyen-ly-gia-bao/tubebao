@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- TubeBao square phone icon: cat mark inside the adaptive safe zone, never cropped -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
+        android:pathData="M30,40 L27,22 L44,32 Q54,28 64,32 L81,22 L78,40 Q86,49 84,63 Q82,84 54,86 Q26,84 24,63 Q22,49 30,40 Z" />
+    <path android:fillColor="#10131F"
+        android:pathData="M35,50 h15 v7 h-15 z M58,50 h15 v7 h-15 z" />
+    <path android:fillColor="#E62117"
+        android:pathData="M47,64 L64,71 L47,78 Z" />
+</vector>
