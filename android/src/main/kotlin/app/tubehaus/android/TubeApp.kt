@@ -17,8 +17,6 @@ import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
-import androidx.core.content.FileProvider
-import okhttp3.Request
 import app.tubehaus.engine.Net
 import app.tubehaus.engine.Cipher
 import app.tubehaus.engine.Sabr
@@ -156,6 +154,8 @@ class AndroidPlatform(private val app: Application) : Platform {
     /** the app is on the phone's screen (#129: the picture with Android Auto connected); never makes the player itself */
     var appOnScreen = true
         set(v) { field = v; if (playerLazy.isInitialized()) androidPlayer.onScreen(v) }
+    override val inSight: Boolean get() = appOnScreen
+    override val keyboardOnTop: Boolean by lazy { isTv && android.os.Build.MANUFACTURER.equals("Amazon", ignoreCase = true) }
     override val player: VideoPlayer get() = androidPlayer
 
     /** lets multicast packets in while looking for Cast devices (Android drops them otherwise) */
@@ -334,6 +334,8 @@ class AndroidPlatform(private val app: Application) : Platform {
         audio.setStreamVolume(AudioManager.STREAM_MUSIC, (v.coerceIn(0f, 1f) * max).roundToInt(), 0)
     }
 
+    override val updates: Boolean get() = Edition.UPDATES
+    override val quic: Boolean get() = Edition.QUIC
     /** downloads the APK into the cache and hands it to the system installer (same signing key, so it updates in place) */
     override fun installUpdate(url: String, expectedVersion: String, progress: (Float) -> Unit, done: (Boolean) -> Unit): Boolean {
         val main = Handler(Looper.getMainLooper())
