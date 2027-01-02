@@ -144,16 +144,19 @@ object InnerTube {
     @Volatile private var visitorGl = ""
     private val visitorLock = Mutex()
     private val rerolls = ArrayList<Long>()
-    private const val VISITOR_MAX_AGE = 7 * 86400L
+    // TubeBao: a day, not a week — a guest identity left sitting on a TV/projector for days gets
+    // flagged ("sign in / VPN" wall) while the app process stays alive; a fresh one each day avoids it
+    private const val VISITOR_MAX_AGE = 86400L
     private const val REROLL_LIMIT = 2
     private const val REROLL_WINDOW = 6 * 3600L
 
     private fun now() = Sys.nowMs() / 1000
 
     @Volatile private var visitorUntil = 0L
+    @Volatile private var visitorSince = 0L
 
     /**
-     * How long an identity is used: a week; a short one (the bare visitor_id call's, when the home page failed) an
+     * How long an identity is used: a day (TubeBao); a short one (the bare visitor_id call's, when the home page failed) an
      * hour, then the home page again — on 2026-12-13 such a one sat in one of YouTube's trials that cut token-free
      * streams off a megabyte in.
      */
@@ -170,14 +173,15 @@ object InnerTube {
                 if (now() < visitorUntil) return@withLock v
                 // its time is up (a short one): the home page again; kept when that fails, asked again in 10 minutes
                 val nv = pageVisitor()
-                if (nv != null) { visitorData = nv; visitorUntil = now() + keep(nv); return@withLock nv }
+                if (nv != null) { visitorData = nv; visitorSince = now(); visitorUntil = now() + keep(nv); return@withLock nv }
                 visitorUntil = now() + 600
                 return@withLock v
             }
             val saved = restore()
             (saved?.first ?: fetchVisitor())?.also {
                 visitorData = it; visitorGl = gl
-                visitorUntil = (saved?.second ?: now()) + keep(it)
+                visitorSince = saved?.second ?: now()
+                visitorUntil = visitorSince + keep(it)
             }
         }
     }
@@ -221,10 +225,12 @@ object InnerTube {
     suspend fun reroll(): Boolean = visitorLock.withLock {
         val t = now()
         rerolls.removeAll { t - it >= REROLL_WINDOW }
-        if (rerolls.size >= REROLL_LIMIT) return@withLock false
+        // TubeBao: an identity older than half a day may always be replaced once walled — the
+        // in-process limit otherwise left a long-running TV app stuck until force-stopped
+        if (rerolls.size >= REROLL_LIMIT && t - visitorSince < 12 * 3600L) return@withLock false
         val fresh = fetchVisitor() ?: return@withLock false
         rerolls += t
-        visitorData = fresh; visitorGl = gl; visitorUntil = t + keep(fresh)
+        visitorData = fresh; visitorGl = gl; visitorSince = t; visitorUntil = t + keep(fresh)
         true
     }
 
