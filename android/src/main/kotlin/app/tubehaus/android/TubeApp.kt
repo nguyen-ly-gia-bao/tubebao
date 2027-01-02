@@ -1,6 +1,8 @@
 package app.tubehaus.android
 
 import app.tubehaus.ui.Quiet
+import okhttp3.Request
+import androidx.core.content.FileProvider
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import coil3.request.allowHardware
